@@ -61,8 +61,8 @@ ApplicationWindow {
     readonly property color tintBorder: FiliTheme.alpha(onAccent, 0.3)
     function attend(text) { attentionText = text || Fili.tr("Needs your attention"); }
     onActiveChanged: if (active) attentionText = ""
-    readonly property bool typing: searchInput.activeFocus || renaming !== ""
-    readonly property bool headerShown: showHeader || searchOpen || searchInput.text !== ""
+    readonly property bool typing: search.hasFocus || renaming !== ""
+    readonly property bool headerShown: showHeader || searchOpen || search.text !== ""
     readonly property bool footerShown: showFooter || cas.message !== "" || cas.recording || attending
     property var sources: ({ inputs: [], outputs: [], default_input: "", default_output: "" })
 
@@ -105,7 +105,7 @@ ApplicationWindow {
         return all.filter(r => inSection(r, s) && (k === "" || r.kind === k)).length;
     }
     readonly property var items: {
-        const q = searchInput.text.toLowerCase();
+        const q = search.text.toLowerCase();
         return all.filter(r => inSection(r, section) && (kind === "" || r.kind === kind) && (q === "" || r.name.toLowerCase().includes(q)));
     }
     readonly property var selectedItem: list.currentIndex >= 0 && list.currentIndex < items.length ? items[list.currentIndex] : null
@@ -271,7 +271,7 @@ ApplicationWindow {
     }
     function openSearch() {
         searchOpen = true;
-        searchInput.forceActiveFocus();
+        search.focusField();
     }
 
     // ---- Shortcuts -----------------------------------------------------------------------------------------------
@@ -299,8 +299,8 @@ ApplicationWindow {
                 list.forceActiveFocus();
             } else if (win.aboutOpen)
                 win.aboutOpen = false;
-            else if (win.searchOpen || searchInput.text !== "") {
-                searchInput.text = "";
+            else if (win.searchOpen || search.text !== "") {
+                search.text = "";
                 win.searchOpen = false;
                 list.forceActiveFocus();
             }
@@ -319,18 +319,18 @@ ApplicationWindow {
             anchors.bottom: parent.bottom
             width: parent.width
             height: FiliTheme.borderWidth
-            color: FiliTheme.border
+            color: FiliTheme.divider
         }
-        // The two modes in a capsule, like the navigation buttons of Casier
+        // The two modes: segments without a frame (fili-ui 0.9 view switch), framed only on the accent band
         Rectangle {
             x: FiliTheme.margin
             anchors.verticalCenter: parent.verticalCenter
             width: modes.width + 2 * FiliTheme.space1 + 2
             height: 30
             radius: 8
-            color: win.attending ? win.tintSurface : FiliTheme.surface
-            border.width: FiliTheme.borderWidth
-            border.color: win.attending ? win.tintBorder : FiliTheme.border
+            color: win.attending ? win.tintSurface : "transparent"
+            border.width: win.attending ? FiliTheme.borderWidth : 0
+            border.color: win.tintBorder
         }
         Row {
             id: modes
@@ -346,7 +346,7 @@ ApplicationWindow {
                     width: segText.implicitWidth + 2 * FiliTheme.space3
                     height: 22
                     radius: FiliTheme.radiusControl
-                    color: on || segArea.containsMouse ? (win.attending ? win.tintHover : FiliTheme.surfaceHover) : "transparent"
+                    color: win.attending ? (on || segArea.containsMouse ? win.tintHover : "transparent") : on ? FiliTheme.selection : segArea.containsMouse ? FiliTheme.hoverFill : "transparent"
                     Text {
                         id: segText
                         anchors.centerIn: parent
@@ -354,7 +354,7 @@ ApplicationWindow {
                         font.family: FiliTheme.font
                         font.pixelSize: FiliTheme.sizeList
                         font.weight: seg.on ? FiliTheme.weightAccent : Font.Normal
-                        color: win.attending ? win.onAccent : seg.on ? FiliTheme.accentColor : FiliTheme.textSecondary
+                        color: win.attending ? win.onAccent : seg.on ? FiliTheme.text : FiliTheme.textSecondary
                     }
                     MouseArea {
                         id: segArea
@@ -415,38 +415,20 @@ ApplicationWindow {
             anchors { right: windowButton.visible ? windowButton.left : closeButton.visible ? closeButton.left : parent.right; rightMargin: windowButton.visible || closeButton.visible ? FiliTheme.space1 : FiliTheme.margin; verticalCenter: parent.verticalCenter }
             ink: win.attending ? win.onAccent : FiliTheme.text
         }
-        Rectangle {
+        // The kit's search field: magnifier, no frame until focused, tinted while a search filters the list, × and Esc clear it
+        FiliTextField {
             id: search
             visible: win.mode === "library"
             anchors { right: liaButton.visible ? liaButton.left : windowButton.visible ? windowButton.left : closeButton.visible ? closeButton.left : parent.right; rightMargin: liaButton.visible || windowButton.visible || closeButton.visible ? FiliTheme.space3 : FiliTheme.margin; verticalCenter: parent.verticalCenter }
-            width: visible ? 180 : 0
-            height: 26
-            radius: FiliTheme.radiusControl
-            color: win.attending ? win.tintSurface : FiliTheme.surface
-            border.width: FiliTheme.borderWidth
-            border.color: win.attending ? (searchInput.activeFocus ? win.onAccent : win.tintBorder) : searchInput.activeFocus ? FiliTheme.accentColor : FiliTheme.border
-            Text {
-                anchors { left: parent.left; leftMargin: FiliTheme.space2; verticalCenter: parent.verticalCenter }
-                visible: searchInput.text === ""
-                text: Fili.tr("Search")
-                font.family: FiliTheme.font
-                font.pixelSize: FiliTheme.size
-                color: win.attending ? FiliTheme.alpha(win.onAccent, 0.6) : FiliTheme.muted
-            }
-            TextInput {
-                id: searchInput
-                anchors { fill: parent; leftMargin: FiliTheme.space2; rightMargin: FiliTheme.space2 }
-                verticalAlignment: TextInput.AlignVCenter
-                clip: true
-                font.family: FiliTheme.font
-                font.pixelSize: FiliTheme.size
-                color: win.attending ? win.onAccent : FiliTheme.text
-                selectionColor: FiliTheme.surfaceActive
-                selectedTextColor: FiliTheme.text
-                Accessible.name: Fili.tr("Search")
-                onActiveFocusChanged: if (!activeFocus && text === "")
-                    win.searchOpen = false
-            }
+            width: visible ? 200 : 0
+            search: true
+            active: text !== ""
+            accented: win.attending
+            ink: win.onAccent
+            placeholder: Fili.tr("Search")
+            onCleared: { win.searchOpen = false; list.forceActiveFocus(); }
+            onAccepted: list.forceActiveFocus()
+            onHasFocusChanged: if (!hasFocus && text === "") win.searchOpen = false
         }
     }
 
@@ -460,7 +442,7 @@ ApplicationWindow {
             anchors.right: parent.right
             height: parent.height
             width: FiliTheme.borderWidth
-            color: FiliTheme.border
+            color: FiliTheme.divider
         }
         // Sections folded by the user, for the session (headings fold as in Facteur)
         property var folded: ({})
@@ -487,23 +469,27 @@ ApplicationWindow {
                         Rectangle {
                             anchors { fill: parent; topMargin: FiliTheme.space4 }
                             radius: FiliTheme.radiusControl
-                            color: headArea.containsMouse ? FiliTheme.alpha(FiliTheme.surfaceHover, 0.5) : "transparent"
+                            color: headArea.containsMouse ? FiliTheme.hoverFill : "transparent"
                         }
+                        // Title in tracked small capitals aligned on the glyphs (fili-ui 0.9, FiliSidebarSection); the fold
+                        // arrow on the right, always while folded, under the pointer otherwise
                         Text {
-                            id: arrow
                             x: FiliTheme.margin / 2 - (FiliTheme.space2 + 2)
-                            anchors { bottom: parent.bottom; bottomMargin: (FiliTheme.sideRowHeight - height) / 2 }
-                            text: group.open ? "▾" : "▸"
-                            font.pixelSize: FiliTheme.sizeSmall
+                            anchors { right: arrow.visible ? arrow.left : parent.right; rightMargin: FiliTheme.space2; bottom: parent.bottom; bottomMargin: (FiliTheme.sideRowHeight - height) / 2 }
+                            text: group.modelData.key.toUpperCase()
+                            elide: Text.ElideRight
+                            font.family: FiliTheme.font
+                            font.pixelSize: FiliTheme.sizeLabel
+                            font.weight: FiliTheme.weightAccent
+                            font.letterSpacing: 1.4
                             color: FiliTheme.muted
                         }
                         Text {
-                            anchors { left: arrow.right; leftMargin: FiliTheme.space2; right: parent.right; rightMargin: FiliTheme.space2; bottom: parent.bottom; bottomMargin: (FiliTheme.sideRowHeight - height) / 2 }
-                            text: group.modelData.key
-                            elide: Text.ElideRight
-                            font.family: FiliTheme.font
+                            id: arrow
+                            visible: headArea.containsMouse || !group.open
+                            anchors { right: parent.right; rightMargin: FiliTheme.space2; bottom: parent.bottom; bottomMargin: (FiliTheme.sideRowHeight - height) / 2 }
+                            text: group.open ? "▾" : "▸"
                             font.pixelSize: FiliTheme.sizeSmall
-                            font.weight: FiliTheme.weightAccent
                             color: FiliTheme.muted
                         }
                         MouseArea {
@@ -530,7 +516,7 @@ ApplicationWindow {
                             Rectangle {
                                 anchors { fill: parent; topMargin: 1; bottomMargin: 1 }
                                 radius: FiliTheme.radiusControl
-                                color: srow.sel || rowArea.containsMouse ? FiliTheme.surfaceHover : "transparent"
+                                color: srow.sel ? (rowArea.containsMouse ? FiliTheme.selectionHover : FiliTheme.selection) : rowArea.containsMouse ? FiliTheme.hoverFill : "transparent"
                             }
                             Text {
                                 id: rowGlyph
@@ -541,7 +527,7 @@ ApplicationWindow {
                                 text: srow.modelData.kind !== "" ? win.kindGlyph(srow.modelData.kind) : win.g.cassette
                                 font.family: FiliTheme.icons
                                 font.pixelSize: 14
-                                color: srow.sel ? FiliTheme.accentColor : FiliTheme.muted
+                                color: srow.sel ? FiliTheme.text : FiliTheme.textSecondary
                             }
                             Text {
                                 anchors { left: rowGlyph.right; leftMargin: FiliTheme.space2; right: rowCount.left; rightMargin: FiliTheme.space2; verticalCenter: parent.verticalCenter }
@@ -549,7 +535,7 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                                 font.family: FiliTheme.font
                                 font.pixelSize: FiliTheme.size
-                                color: srow.sel ? FiliTheme.accentColor : FiliTheme.text
+                                color: FiliTheme.text
                             }
                             Text {
                                 id: rowCount
@@ -650,7 +636,7 @@ ApplicationWindow {
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: FiliTheme.borderWidth
-                color: FiliTheme.border
+                color: FiliTheme.divider
             }
         }
 
@@ -672,7 +658,7 @@ ApplicationWindow {
                 readonly property bool playing: modelData.path === cas.current
                 width: ListView.view.width
                 height: FiliTheme.rowHeight
-                color: ListView.isCurrentItem ? FiliTheme.surfaceHover : rowArea2.containsMouse ? FiliTheme.alpha(FiliTheme.surfaceHover, 0.5) : index % 2 === 1 ? FiliTheme.alpha(FiliTheme.surface, 0.5) : "transparent"
+                color: ListView.isCurrentItem ? (rowArea2.containsMouse ? FiliTheme.selectionHover : FiliTheme.selection) : rowArea2.containsMouse ? FiliTheme.hoverFill : index % 2 === 1 ? FiliTheme.alpha(FiliTheme.surface, 0.5) : "transparent"
                 Row {
                     anchors { fill: parent; leftMargin: FiliTheme.margin; rightMargin: FiliTheme.margin }
                     Text {
@@ -831,7 +817,7 @@ ApplicationWindow {
             Rectangle {
                 width: parent.width
                 height: FiliTheme.borderWidth
-                color: FiliTheme.border
+                color: FiliTheme.divider
             }
             Row {
                 id: controls
@@ -1172,7 +1158,7 @@ ApplicationWindow {
         Rectangle {
             width: parent.width
             height: FiliTheme.borderWidth
-            color: FiliTheme.border
+            color: FiliTheme.divider
         }
         // An error or a notice takes the whole bar
         Text {
