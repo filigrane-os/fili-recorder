@@ -8,6 +8,7 @@
     { "label": "Window Actions…", "keys": "Ctrl+Shift+W", "exec": "fili-recorder ctl --pid %pid action window-actions" },
     { "label": "Show Window Buttons", "exec": "fili-recorder ctl --pid %pid action toggle-window-buttons" },
     { "label": "Show Header", "exec": "fili-recorder ctl --pid %pid action toggle-header" },
+    { "label": "Fold Sidebar to Icons", "keys": "Ctrl+B", "exec": "fili-recorder ctl --pid %pid action toggle-sidebar" },
     { "label": "Show Status Bar", "exec": "fili-recorder ctl --pid %pid action toggle-footer" }
   ],
   "menus": [

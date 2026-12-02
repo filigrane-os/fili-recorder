@@ -108,6 +108,11 @@
       "label": "Settings…"
     },
     {
+      "name": "toggle-sidebar",
+      "label": "Fold Sidebar to Icons",
+      "keys": "Ctrl+B"
+    },
+    {
       "name": "toggle-header",
       "label": "Show Header"
     },
