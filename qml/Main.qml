@@ -61,6 +61,8 @@ ApplicationWindow {
     readonly property color tintBorder: FiliTheme.alpha(onAccent, 0.3)
     function attend(text) { attentionText = text || Fili.tr("Needs your attention"); }
     onActiveChanged: if (active) attentionText = ""
+    function showTip(owner, text) { tooltip.show(owner, { text: text }); }
+    function hideTip(owner) { tooltip.hide(owner); }
     readonly property bool typing: search.hasFocus || renaming !== ""
     readonly property bool headerShown: showHeader || searchOpen || search.text !== ""
     readonly property bool footerShown: showFooter || cas.message !== "" || cas.recording || attending
@@ -220,6 +222,7 @@ ApplicationWindow {
         "copy-name": { on: () => win.selectedItem !== null, run: () => Fili.copyText(win.selectedItem.name) },
         "search": { on: () => win.mode === "library", run: () => win.openSearch() },
         "settings": { on: () => true, run: () => Fili.openSettings() },
+        "toggle-sidebar": { on: () => !win.typing, run: () => sideState.toggle() },
         "toggle-header": { on: () => true, run: () => win.showHeader = !win.showHeader },
         "toggle-footer": { on: () => true, run: () => win.showFooter = !win.showFooter },
         "attention": { on: () => true, run: () => win.attend("") },
@@ -275,6 +278,9 @@ ApplicationWindow {
     }
 
     // ---- Shortcuts -----------------------------------------------------------------------------------------------
+    // The sidebar folds to a rail of icons below 900 px, or when the user chooses (kept between launches)
+    FiliSidebarState { id: sideState; windowWidth: win.width }
+    Shortcut { sequence: "Ctrl+B"; enabled: !win.typing; onActivated: win.runAction("toggle-sidebar") }
     Shortcut { sequence: "Ctrl+W"; onActivated: win.quit() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: win.quit() }
     Shortcut { sequence: "Ctrl+1"; onActivated: win.setMode("library") }
@@ -321,51 +327,23 @@ ApplicationWindow {
             height: FiliTheme.borderWidth
             color: FiliTheme.divider
         }
-        // The two modes: segments without a frame (fili-ui 0.9 view switch), framed only on the accent band
-        Rectangle {
-            x: FiliTheme.margin
-            anchors.verticalCenter: parent.verticalCenter
-            width: modes.width + 2 * FiliTheme.space1 + 2
-            height: 30
-            radius: 8
-            color: win.attending ? win.tintSurface : "transparent"
-            border.width: win.attending ? FiliTheme.borderWidth : 0
-            border.color: win.tintBorder
+        FiliSidebarToggle {
+            id: sideToggle
+            side: sideState
+            accented: win.attending
+            ink: win.onAccent
+            anchors { left: parent.left; leftMargin: FiliTheme.space3; verticalCenter: parent.verticalCenter }
         }
-        Row {
+        // The two modes: the kit's view switch (a list of recordings, or the recorder)
+        FiliViewSwitch {
             id: modes
-            x: FiliTheme.margin + FiliTheme.space1 + 1
+            x: sideToggle.x + sideToggle.width + FiliTheme.space2
             anchors.verticalCenter: parent.verticalCenter
-            spacing: FiliTheme.space1
-            Repeater {
-                model: [{ id: "library", label: Fili.tr("Recordings") }, { id: "record", label: Fili.tr("Record") }]
-                Rectangle {
-                    id: seg
-                    required property var modelData
-                    readonly property bool on: win.mode === modelData.id
-                    width: segText.implicitWidth + 2 * FiliTheme.space3
-                    height: 22
-                    radius: FiliTheme.radiusControl
-                    color: win.attending ? (on || segArea.containsMouse ? win.tintHover : "transparent") : on ? FiliTheme.selection : segArea.containsMouse ? FiliTheme.hoverFill : "transparent"
-                    Text {
-                        id: segText
-                        anchors.centerIn: parent
-                        text: seg.modelData.label
-                        font.family: FiliTheme.font
-                        font.pixelSize: FiliTheme.sizeList
-                        font.weight: seg.on ? FiliTheme.weightAccent : Font.Normal
-                        color: win.attending ? win.onAccent : seg.on ? FiliTheme.text : FiliTheme.textSecondary
-                    }
-                    MouseArea {
-                        id: segArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: win.setMode(seg.modelData.id)
-                    }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: seg.modelData.label
-                }
-            }
+            accented: win.attending
+            ink: win.onAccent
+            mode: win.mode
+            modes: [{ key: "library", icon: "list", tip: Fili.tr("Recordings") }, { key: "record", icon: "mic", tip: Fili.tr("Record") }]
+            onChose: m => win.setMode(m)
         }
         Text {
             anchors { left: modes.right; leftMargin: FiliTheme.space4; right: search.left; rightMargin: FiliTheme.space3; verticalCenter: parent.verticalCenter }
@@ -433,130 +411,37 @@ ApplicationWindow {
     }
 
     // ---- Sidebar --------------------------------------------------------------------------------------------------
-    Rectangle {
+    FiliSidebar {
         id: side
         anchors { top: toolbar.bottom; bottom: debug.top; left: parent.left }
-        width: FiliTheme.sidebarWidth
-        color: FiliTheme.backgroundDeep
-        Rectangle {
-            anchors.right: parent.right
-            height: parent.height
-            width: FiliTheme.borderWidth
-            color: FiliTheme.divider
-        }
-        // Sections folded by the user, for the session (headings fold as in Facteur)
-        property var folded: ({})
+        folded: sideState.folded
         readonly property var groups: [
-            { key: Fili.tr("Library"), rows: [
-                { section: "all", kind: "", label: Fili.tr("All recordings") }, { section: "today", kind: "", label: Fili.tr("Today") },
-                { section: "week", kind: "", label: Fili.tr("Last 7 days") }, { section: "older", kind: "", label: Fili.tr("Older") }] },
-            { key: Fili.tr("Kind"), rows: [
-                { section: "all", kind: "mix", label: Fili.tr("Both sides") }, { section: "all", kind: "input", label: Fili.tr("Microphone") },
-                { section: "all", kind: "output", label: Fili.tr("Speakers") }] }
+            { title: Fili.tr("Library"), rows: [
+                { section: "all", kind: "", label: Fili.tr("All recordings"), short: Fili.tr("All") }, { section: "today", kind: "", label: Fili.tr("Today"), short: "" },
+                { section: "week", kind: "", label: Fili.tr("Last 7 days"), short: Fili.tr("7 days") }, { section: "older", kind: "", label: Fili.tr("Older"), short: "" }] },
+            { title: Fili.tr("Kind"), rows: [
+                { section: "all", kind: "mix", label: Fili.tr("Both sides"), short: "" }, { section: "all", kind: "input", label: Fili.tr("Microphone"), short: Fili.tr("Mic") },
+                { section: "all", kind: "output", label: Fili.tr("Speakers"), short: "" }] }
         ]
-        Column {
-            anchors { fill: parent; topMargin: FiliTheme.space1; leftMargin: FiliTheme.space2 + 2; rightMargin: FiliTheme.space2 + 2 }
-            Repeater {
-                model: side.groups
-                Column {
-                    id: group
-                    required property var modelData
-                    readonly property bool open: side.folded[modelData.key] !== true
-                    width: parent.width
-                    Item {
-                        width: parent.width
-                        height: FiliTheme.sideRowHeight + FiliTheme.space4
-                        Rectangle {
-                            anchors { fill: parent; topMargin: FiliTheme.space4 }
-                            radius: FiliTheme.radiusControl
-                            color: headArea.containsMouse ? FiliTheme.hoverFill : "transparent"
-                        }
-                        // Title in tracked small capitals aligned on the glyphs (fili-ui 0.9, FiliSidebarSection); the fold
-                        // arrow on the right, always while folded, under the pointer otherwise
-                        Text {
-                            x: FiliTheme.margin / 2 - (FiliTheme.space2 + 2)
-                            anchors { right: arrow.visible ? arrow.left : parent.right; rightMargin: FiliTheme.space2; bottom: parent.bottom; bottomMargin: (FiliTheme.sideRowHeight - height) / 2 }
-                            text: group.modelData.key.toUpperCase()
-                            elide: Text.ElideRight
-                            font.family: FiliTheme.font
-                            font.pixelSize: FiliTheme.sizeLabel
-                            font.weight: FiliTheme.weightAccent
-                            font.letterSpacing: 1.4
-                            color: FiliTheme.muted
-                        }
-                        Text {
-                            id: arrow
-                            visible: headArea.containsMouse || !group.open
-                            anchors { right: parent.right; rightMargin: FiliTheme.space2; bottom: parent.bottom; bottomMargin: (FiliTheme.sideRowHeight - height) / 2 }
-                            text: group.open ? "▾" : "▸"
-                            font.pixelSize: FiliTheme.sizeSmall
-                            color: FiliTheme.muted
-                        }
-                        MouseArea {
-                            id: headArea
-                            anchors { fill: parent; topMargin: FiliTheme.space4 }
-                            hoverEnabled: true
-                            onClicked: {
-                                const next = Object.assign({}, side.folded);
-                                next[group.modelData.key] = group.open;
-                                side.folded = next;
-                            }
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: group.modelData.key
-                    }
-                    Repeater {
-                        model: group.open ? group.modelData.rows : []
-                        Item {
-                            id: srow
-                            required property var modelData
-                            readonly property bool sel: win.mode === "library" && win.section === modelData.section && win.kind === modelData.kind
-                            width: group.width
-                            height: FiliTheme.sideRowHeight + 4
-                            Rectangle {
-                                anchors { fill: parent; topMargin: 1; bottomMargin: 1 }
-                                radius: FiliTheme.radiusControl
-                                color: srow.sel ? (rowArea.containsMouse ? FiliTheme.selectionHover : FiliTheme.selection) : rowArea.containsMouse ? FiliTheme.hoverFill : "transparent"
-                            }
-                            Text {
-                                id: rowGlyph
-                                x: FiliTheme.margin / 2 - (FiliTheme.space2 + 2)
-                                width: 16
-                                anchors.verticalCenter: parent.verticalCenter
-                                horizontalAlignment: Text.AlignHCenter
-                                text: srow.modelData.kind !== "" ? win.kindGlyph(srow.modelData.kind) : win.g.cassette
-                                font.family: FiliTheme.icons
-                                font.pixelSize: 14
-                                color: srow.sel ? FiliTheme.text : FiliTheme.textSecondary
-                            }
-                            Text {
-                                anchors { left: rowGlyph.right; leftMargin: FiliTheme.space2; right: rowCount.left; rightMargin: FiliTheme.space2; verticalCenter: parent.verticalCenter }
-                                text: srow.modelData.label
-                                elide: Text.ElideRight
-                                font.family: FiliTheme.font
-                                font.pixelSize: FiliTheme.size
-                                color: FiliTheme.text
-                            }
-                            Text {
-                                id: rowCount
-                                anchors { right: parent.right; rightMargin: FiliTheme.space2; verticalCenter: parent.verticalCenter }
-                                text: win.countOf(srow.modelData.section, srow.modelData.kind)
-                                font.family: FiliTheme.font
-                                font.pixelSize: FiliTheme.sizeSmall
-                                color: FiliTheme.muted
-                            }
-                            MouseArea {
-                                id: rowArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                onClicked: {
-                                    win.section = srow.modelData.section;
-                                    win.kind = srow.modelData.kind;
-                                    win.setMode("library");
-                                }
-                            }
-                            Accessible.role: Accessible.Button
-                            Accessible.name: srow.modelData.label
+        Repeater {
+            model: side.groups
+            FiliSidebarSection {
+                id: group
+                required property var modelData
+                title: modelData.title
+                Repeater {
+                    model: group.modelData.rows
+                    FiliSidebarRow {
+                        required property var modelData
+                        label: modelData.label
+                        railLabel: modelData.short
+                        glyph: modelData.kind !== "" ? win.kindGlyph(modelData.kind) : win.g.cassette
+                        count: String(win.countOf(modelData.section, modelData.kind))
+                        selected: win.mode === "library" && win.section === modelData.section && win.kind === modelData.kind
+                        onClicked: {
+                            win.section = modelData.section;
+                            win.kind = modelData.kind;
+                            win.setMode("library");
                         }
                     }
                 }
@@ -1197,6 +1082,8 @@ ApplicationWindow {
     }
 
     // ---- Window actions, menus, About -----------------------------------------------------------------------------
+    // The label under a button or a rail entry (the kit calls win.showTip / hideTip)
+    FiliTooltip { id: tooltip }
     FiliWindowPanel {
         id: windowPanel
         anchorRight: width - (toolbar.height - closeButton.height) / 2
