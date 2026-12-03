@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.0 (2026-12-03)
+
+- Named themes (`fili-theme use`, Settings > Appearance) now apply to Cassette: the theme is read by the shared reader of the fili-ui kit.
+
 ## v0.6.0 (2026-12-03)
 
 - The sidebar folds to a rail of icons: the button at the start of the header, Ctrl+B, the bar menu, and by itself in a
