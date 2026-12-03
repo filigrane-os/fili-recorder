@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.0 (2026-12-03)
+
+- The sidebar folds to a rail of icons: the button at the start of the header, Ctrl+B, the bar menu, and by itself in a
+  narrow window.
+- Recordings and Record are the two modes of one view switch instead of two text buttons.
+- fili-ui kit v0.16.0.
+
+
 ## v0.5.0
 
 - fili-ui kit v0.9.1 (night ink look): the kit's search field; the mode switch has no frame and marks the current mode on the neutral selection; sidebar headings in tracked small capitals with the fold arrow on the right; selected rows on the neutral selection wash; lighter dividers.
