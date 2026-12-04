@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.7.1 (2026-12-04)
+
+- Theme: fili-ui 0.20.0 (the theme's colours by name, secondary and info roles).
+- Bar module: Cassette is called through PATH, so it works with the packaged application.
+
 ## v0.7.0 (2026-12-03)
 
 - Named themes (`fili-theme use`, Settings > Appearance) now apply to Cassette: the theme is read by the shared reader of the fili-ui kit.
