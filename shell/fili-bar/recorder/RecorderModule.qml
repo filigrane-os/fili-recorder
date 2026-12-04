@@ -35,7 +35,7 @@ BarModule {
 
     Process {
         id: read
-        command: [FiliTheme.bin + "/fili-recorder", "status", "--json"]
+        command: [FiliTheme.tool("fili-recorder"), "status", "--json"]
         stdout: StdioCollector {
             onStreamFinished: {
                 try {
@@ -61,7 +61,7 @@ BarModule {
             objectName: "recorder"
             title: "Cassette"
             colors: ({ rec: FiliTheme.cendre, idle: FiliTheme.barMuted })
-            mclick: FiliTheme.bin + "/fili-recorder toggle"
+            mclick: FiliTheme.tool("fili-recorder") + " toggle"
             value: rec.recording ? {
                 text: rec.mark + " " + (rec.info.saving ? FiliI18n.tr("SAVING") : FiliI18n.tr("REC")),
                 "class": "rec",
@@ -78,8 +78,8 @@ BarModule {
             }
             hover.onLeftClicked: rec.togglePanel(hover)
             hover.onRightClicked: rec.contextMenu([{ glyph: "\uf08e", text: FiliI18n.tr("Open Cassette"), cmd: "fili-recorder", app: true },
-                                                   { glyph: "\uf111", text: rec.recording ? FiliI18n.tr("Stop recording") : FiliI18n.tr("Start recording"), cmd: FiliTheme.bin + "/fili-recorder toggle" },
-                                                   { glyph: "\uf07c", text: FiliI18n.tr("Open recordings folder"), cmd: FiliTheme.bin + "/fili-recorder folder" }], item)
+                                                   { glyph: "\uf111", text: rec.recording ? FiliI18n.tr("Stop recording") : FiliI18n.tr("Start recording"), cmd: FiliTheme.tool("fili-recorder") + " toggle" },
+                                                   { glyph: "\uf07c", text: FiliI18n.tr("Open recordings folder"), cmd: FiliTheme.tool("fili-recorder") + " folder" }], item)
         }
     }
 }

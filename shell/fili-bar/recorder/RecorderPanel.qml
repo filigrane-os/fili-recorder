@@ -12,7 +12,7 @@ import qs
 ColumnLayout {
     id: view
     spacing: FiliTheme.space1
-    readonly property string cmd: FiliTheme.bin + "/fili-recorder"
+    readonly property string cmd: FiliTheme.tool("fili-recorder")
     property var info: ({ recording: false, saving: false, start: 0, input: "default", output: "default", dir: "" })
     readonly property bool rec: info.recording === true
     readonly property bool saving: info.saving === true
