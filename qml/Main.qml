@@ -222,6 +222,7 @@ ApplicationWindow {
         "rename": { on: () => win.selectedItem !== null && win.mode === "library", run: () => win.startRename() },
         "trash": { on: () => win.selectedItem !== null, run: () => win.trashSelected() },
         "show-in-casier": { on: () => win.selectedItem !== null, run: () => cas.reveal(win.selectedItem.path) },
+        "share": { on: () => win.selectedItem !== null && Fili.shareAvailable(), run: () => shareSheet.open([win.selectedItem.path]) },
         "open-folder": { on: () => true, run: () => cas.openFolder() },
         "copy-name": { on: () => win.selectedItem !== null, run: () => Fili.copyText(win.selectedItem.name) },
         "search": { on: () => win.mode === "library", run: () => win.openSearch() },
@@ -1098,12 +1099,14 @@ ApplicationWindow {
             { id: "play-selected", label: Fili.tr("Play") },
             { id: "rename", label: Fili.tr("Rename…"), hint: "F2" },
             { id: "separator1", separator: true },
+            { id: "share", label: Fili.tr("Share…") },
             { id: "show-in-casier", label: Fili.tr("Show in Casier") },
             { id: "copy-name", label: Fili.tr("Copy name") },
             { id: "separator2", separator: true },
             { id: "trash", label: Fili.tr("Move to Trash"), hint: "Delete" }
         ];
     }
+    FiliShareSheet { id: shareSheet }
     FiliMenu {
         id: menu
         onActivated: id => win.runAction(id)
