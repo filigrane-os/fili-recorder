@@ -91,6 +91,10 @@
       "label": "Show in Casier"
     },
     {
+      "name": "share",
+      "label": "Share…"
+    },
+    {
       "name": "open-folder",
       "label": "Open Recordings Folder"
     },

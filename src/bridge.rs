@@ -94,6 +94,25 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "reportProblem"]
         fn report_problem(self: &Fili, text: &QString) -> QString;
+        // The Share sheet of the kit (docs/host-contract.md): `fili_ui::share` runs `fili-share`
+        #[qinvokable]
+        #[cxx_name = "shareAvailable"]
+        fn share_available(self: &Fili) -> bool;
+        #[qinvokable]
+        #[cxx_name = "shareProtocols"]
+        fn share_protocols(self: Pin<&mut Fili>);
+        #[qsignal]
+        #[cxx_name = "shareProtocolsReady"]
+        fn share_protocols_ready(self: Pin<&mut Fili>, json: &QString);
+        #[qinvokable]
+        #[cxx_name = "sharePeers"]
+        fn share_peers(self: Pin<&mut Fili>, proto: &QString, tag: &QString);
+        #[qsignal]
+        #[cxx_name = "sharePeersReady"]
+        fn share_peers_ready(self: Pin<&mut Fili>, proto: &QString, tag: &QString, json: &QString);
+        #[qinvokable]
+        #[cxx_name = "shareSend"]
+        fn share_send(self: &Fili, proto: &QString, id: &QString, name: &QString, paths: &QString);
         // Opens the options file in the default editor
         #[qinvokable]
         #[cxx_name = "openSettings"]
@@ -429,6 +448,33 @@ impl qobject::Fili {
         let said = text.to_string();
         let message = if said.trim().is_empty() { "Problem reported from the Debug panel".to_string() } else { said };
         QString::from(&crate::logs::incident("manual", &message, true).unwrap_or_default())
+    }
+
+    pub fn share_available(&self) -> bool {
+        fili_ui::share::available()
+    }
+
+    pub fn share_protocols(self: Pin<&mut Self>) {
+        let qt = self.qt_thread();
+        std::thread::spawn(move || {
+            let json = fili_ui::share::protocols();
+            let _ = qt.queue(move |mut f| f.as_mut().share_protocols_ready(&QString::from(&json)));
+        });
+    }
+
+    pub fn share_peers(self: Pin<&mut Self>, proto: &QString, tag: &QString) {
+        let (proto, tag) = (proto.to_string(), tag.to_string());
+        let qt = self.qt_thread();
+        std::thread::spawn(move || {
+            let json = fili_ui::share::peers(&proto);
+            let _ = qt.queue(move |mut f| {
+                f.as_mut().share_peers_ready(&QString::from(&proto), &QString::from(&tag), &QString::from(&json))
+            });
+        });
+    }
+
+    pub fn share_send(&self, proto: &QString, id: &QString, name: &QString, paths: &QString) {
+        fili_ui::share::send(&proto.to_string(), &id.to_string(), &name.to_string(), &paths.to_string());
     }
 
     pub fn open_settings(&self) {
