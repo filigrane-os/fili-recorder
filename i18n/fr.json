@@ -125,5 +125,8 @@
   "No paired device. Pair one in the Bluetooth panel.": "Aucun appareil appairé. En appairer un dans le panneau Bluetooth.",
   "No device found on this network. LocalSend must be open on the other device.": "Aucun appareil trouvé sur ce réseau. LocalSend doit être ouvert sur l'autre appareil.",
   "No device found.": "Aucun appareil trouvé.",
-  "Share…": "Partager…"
+  "Share…": "Partager…",
+  "Cancel": "Annuler",
+  "Close": "Fermer",
+  "OK": "OK"
 }
