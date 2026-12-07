@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0
+
+- Share…: send a recording to an application (Facteur, Conversations), by Bluetooth or LocalSend.
+
 ## 0.8.0
 
 - A Minimize button in the header (fili-ui 0.24.0): the window is put aside in the taskbar and comes back to its place (`fili-window`).
