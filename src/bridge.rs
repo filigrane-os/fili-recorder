@@ -223,24 +223,6 @@ fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
-fn open_in_system(path: &std::path::Path) {
-    let mut command = std::process::Command::new("xdg-open");
-    // What belongs to this window must not reach the other application: with the QML folders of `make run`, the video
-    // player would load the interface of Cassette and show nothing
-    for key in ["FILI_QML_DIR", "FILI_UI_QML", "FILI_UI", "QT_QUICK_BACKEND"] {
-        command.env_remove(key);
-    }
-    let child = command
-        .arg(path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if let Ok(mut child) = child {
-        std::thread::spawn(move || child.wait());
-    }
-}
-
 fn state_dir() -> PathBuf {
     PathBuf::from(std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", home()))).join("filigrane")
 }
@@ -592,6 +574,24 @@ impl cxx_qt::Initialize for qobject::Cassette {
     }
 }
 
+fn open_in_system(path: &std::path::Path) {
+    let mut command = std::process::Command::new("xdg-open");
+    // What belongs to this window must not reach the program opened: with the QML folders of `make run`, the video
+    // player would load the interface of Cassette and show nothing
+    for key in ["FILI_QML_DIR", "FILI_UI_QML", "FILI_UI", "QT_QUICK_BACKEND"] {
+        command.env_remove(key);
+    }
+    let child = command
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut child) = child {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
 impl qobject::Cassette {
     // The recorder's state: settings (folder, sources, mode) and the recording in progress
     fn read_recorder(mut self: Pin<&mut Self>) -> bool {
@@ -697,10 +697,9 @@ impl qobject::Cassette {
 
     pub fn play(mut self: Pin<&mut Self>, path: &QString) {
         let path = PathBuf::from(path.to_string());
-        // A screen recording is watched in the video player of the system
+        // A screen recording is watched in the window (VideoPane.qml), not by the sound player
         if path.extension().is_some_and(|x| screen::FORMATS.iter().any(|f| x == *f)) {
             self.as_mut().stop_play();
-            open_in_system(&path);
             return;
         }
         let serial = self.play_serial + 1;

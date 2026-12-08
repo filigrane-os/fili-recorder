@@ -5,7 +5,8 @@
 - Screen recording: the whole screen, an area drawn with the mouse or one window picked with a click, with the microphone
   and the output mixed in, saved in `~/Videos/Recordings` (option `video_dir`).
 - Video format: MP4, MKV or WebM (option `video_format`; WebM is encoded after the stop, so it takes longer to save).
-- Needs `wf-recorder`, `slurp`, `ffmpeg` and GStreamer with its PipeWire plugin.
+- A screen recording is watched inside the window, with the same transport as the sound. The window is drawn with OpenGL.
+- Needs `qt6-multimedia`, `wf-recorder`, `slurp`, `ffmpeg` and GStreamer with its PipeWire plugin.
 
 ## 0.9.0
 

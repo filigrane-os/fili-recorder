@@ -16,6 +16,7 @@ fn main() {
         QmlModule::new("Fili.Cassette")
             .qml_files([
                 "qml/Main.qml",
+                "qml/VideoPane.qml",
             ])
             .depend("Fili.UI")
             .depend("QtQuick")
