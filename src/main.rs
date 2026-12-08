@@ -12,6 +12,7 @@ mod logs;
 mod player;
 mod recorder;
 mod screen;
+mod window_cast;
 mod theme;
 mod window;
 
@@ -33,6 +34,14 @@ fn main() {
         }
         Some("start" | "stop" | "toggle" | "status" | "set" | "folder") => {
             std::process::exit(if recorder::cli(&args[1..]) == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+        }
+        // Internal: the process that films one window (see window_cast.rs)
+        Some("capture-window") => {
+            if let Err(e) = window_cast::run(&args[2..]) {
+                eprintln!("fili-recorder capture-window: {e}");
+                std::process::exit(1);
+            }
+            return;
         }
         Some("ctl") => {
             match ctl::client(&args[2..]) {

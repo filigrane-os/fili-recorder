@@ -1,6 +1,6 @@
-// Screen recording: wf-recorder captures the image (the whole focused screen, or an area drawn with slurp) while the sound
-// is captured as usual by the recorder; at the end ffmpeg puts the mixed sound and the image together in one MP4 file,
-// without encoding the image again. The image goes through the video chip (VAAPI) when it can: a software encoder is only
+// Screen recording: wf-recorder captures the image (the whole focused screen, or an area drawn with slurp), or
+// window_cast.rs the image of one window, while the sound is captured as usual by the recorder; at the end ffmpeg puts the
+// mixed sound and the image together in one file: MP4 or MKV without encoding the image again, WebM by encoding it in VP9. The image goes through the video chip (VAAPI) when it can: a software encoder is only
 // the fallback. The part written during the capture is Matroska, which stays readable if the capture is killed.
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -17,10 +17,20 @@ pub enum Target {
     Output(Option<String>),
     /// A rectangle, in the "X,Y WxH" form of slurp.
     Area(String),
+    /// One window: its niri id and its size in pixels.
+    Window(u64, u32, u32),
 }
 
-/// The target of a choice ("screen" or "area"). None: the user gave up drawing the area.
+/// The formats of a screen recording.
+pub const FORMATS: [&str; 3] = ["mp4", "mkv", "webm"];
+/// The choices of what is filmed.
+pub const CHOICES: [&str; 4] = ["none", "screen", "area", "window"];
+
+/// The target of a choice ("screen", "area" or "window"). None: the user gave up drawing the area or picking the window.
 pub fn target(choice: &str) -> Result<Option<Target>, String> {
+    if choice == "window" {
+        return pick_window();
+    }
     if choice != "area" {
         return Ok(Some(Target::Output(focused_output())));
     }
@@ -29,11 +39,26 @@ pub fn target(choice: &str) -> Result<Option<Target>, String> {
     Ok((out.status.success() && !geometry.is_empty()).then_some(Target::Area(geometry)))
 }
 
+fn niri(args: &[&str]) -> Option<serde_json::Value> {
+    let out = Command::new("niri").args(["msg", "--json"]).args(args).stderr(Stdio::null()).output().ok()?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+/// The window clicked by the user (Escape: none).
+fn pick_window() -> Result<Option<Target>, String> {
+    let picked = niri(&["pick-window"]).ok_or("niri does not answer")?;
+    let Some(id) = picked.get("id").and_then(|v| v.as_u64()) else { return Ok(None) };
+    let size = |i: usize| picked.pointer(&format!("/layout/window_size/{i}")).and_then(|v| v.as_f64());
+    let scale = niri(&["focused-output"]).and_then(|o| o.pointer("/logical/scale")?.as_f64()).unwrap_or(1.0);
+    let (width, height) = (size(0).ok_or("the size of the window is unknown")?, size(1).ok_or("the size of the window is unknown")?);
+    // The encoders want even sizes
+    let even = |v: f64| ((v * scale).round() as u32).max(64) & !1;
+    Ok(Some(Target::Window(id, even(width), even(height))))
+}
+
 /// The screen niri has the focus on.
 fn focused_output() -> Option<String> {
-    let out = Command::new("niri").args(["msg", "--json", "focused-output"]).stderr(Stdio::null()).output().ok()?;
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    json.get("name")?.as_str().map(String::from)
+    niri(&["focused-output"])?.get("name")?.as_str().map(String::from)
 }
 
 fn render_node() -> Option<PathBuf> {
@@ -55,7 +80,8 @@ pub fn arguments(target: &Target, vaapi: Option<&Path>, out: &Path) -> Vec<Strin
     }
     match target {
         Target::Output(Some(name)) => args.extend(["-o".into(), name.clone()]),
-        Target::Output(None) => {}
+        // Not filmed by wf-recorder
+        Target::Output(None) | Target::Window(..) => {}
         Target::Area(geometry) => args.extend(["-g".into(), geometry.clone()]),
     }
     args.extend(["-f".into(), out.display().to_string()]);
@@ -64,6 +90,9 @@ pub fn arguments(target: &Target, vaapi: Option<&Path>, out: &Path) -> Vec<Strin
 
 /// Starts the capture of the image: the video chip first, the software encoder if the first one quits at once.
 pub fn spawn(target: &Target, out: &Path, log: &Path) -> Result<Child, String> {
+    if let Target::Window(id, width, height) = target {
+        return spawn_window(*id, *width, *height, out, log);
+    }
     let node = render_node();
     let mut tries: Vec<Option<&Path>> = vec![None];
     if let Some(node) = node.as_deref() {
@@ -89,6 +118,33 @@ pub fn spawn(target: &Target, out: &Path, log: &Path) -> Result<Child, String> {
     Err(format!("the screen could not be recorded: {}", why.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("wf-recorder quit")))
 }
 
+/// The process that films one window; it is ready once the video has its header.
+fn spawn_window(id: u64, width: u32, height: u32, out: &Path, log: &Path) -> Result<Child, String> {
+    let errors = File::create(log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+    let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .args(["capture-window", &id.to_string(), &width.to_string(), &height.to_string()])
+        .arg(out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(errors)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    for _ in 0..50 {
+        sleep(Duration::from_millis(100));
+        if !matches!(child.try_wait(), Ok(None)) {
+            break;
+        }
+        if out.metadata().is_ok_and(|m| m.len() > 0) {
+            return Ok(child);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let why = fs::read_to_string(log).unwrap_or_default();
+    Err(format!("the window could not be recorded: {}", why.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no image came")))
+}
+
 fn duration_of(path: &Path) -> Option<f64> {
     let out = Command::new("ffprobe")
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
@@ -100,21 +156,28 @@ fn duration_of(path: &Path) -> Option<f64> {
 
 /// The arguments of ffmpeg. `ahead` is by how many seconds the sound is longer than the image: both captures end together,
 /// so a longer sound started earlier (its start is cut) and a shorter one started later (it is delayed).
-fn mux_arguments(video: &Path, sound: Option<&Path>, ahead: f64, out: &Path) -> Vec<String> {
+fn mux_arguments(video: &Path, sound: Option<&Path>, ahead: f64, format: &str, out: &Path) -> Vec<String> {
     let text = |p: &Path| p.display().to_string();
     let mut args: Vec<String> = ["-v", "error", "-nostdin", "-y", "-i"].map(String::from).to_vec();
     args.push(text(video));
     if let Some(sound) = sound {
         let option = if ahead >= 0.0 { "-ss" } else { "-itsoffset" };
         args.extend([option.into(), format!("{:.3}", ahead.abs()), "-i".into(), text(sound)]);
-        args.extend(["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "128k"].map(String::from));
+        let codec = if format == "webm" { "libopus" } else { "aac" };
+        args.extend(["-map", "0:v:0", "-map", "1:a:0", "-c:a", codec, "-b:a", "128k"].map(String::from));
     }
-    args.extend(["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"].map(String::from));
+    let image: &[&str] = match format {
+        "mkv" => &["-c:v", "copy", "-f", "matroska"],
+        // The video chip cannot write VP9: the fastest software setting
+        "webm" => &["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-crf", "34", "-b:v", "0", "-f", "webm"],
+        _ => &["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"],
+    };
+    args.extend(image.iter().map(|a| a.to_string()));
     args.push(text(out));
     args
 }
 
-/// Writes the MP4 file from the captured image and, if there is one, the sound (a WAV file). The file only gets its name
+/// Writes the file (its extension gives the format) from the captured image and, if there is one, the sound (a WAV file). The file only gets its name
 /// once complete.
 pub fn mux(video: &Path, sound: Option<&Path>, out: &Path) -> Result<(), String> {
     let ahead = match sound {
@@ -125,9 +188,10 @@ pub fn mux(video: &Path, sound: Option<&Path>, out: &Path) -> Result<(), String>
         }
         None => 0.0,
     };
-    let tmp = out.with_extension("mp4.part");
+    let format = out.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let tmp = out.with_extension(format!("{format}.part"));
     let run = Command::new("ffmpeg")
-        .args(mux_arguments(video, sound, ahead, &tmp))
+        .args(mux_arguments(video, sound, ahead, format, &tmp))
         .output()
         .map_err(|e| format!("ffmpeg: {e} (package ffmpeg6)"))?;
     if !run.status.success() {
@@ -136,6 +200,45 @@ pub fn mux(video: &Path, sound: Option<&Path>, out: &Path) -> Result<(), String>
         return Err(why.lines().last().unwrap_or("ffmpeg failed").to_string());
     }
     fs::rename(&tmp, out).map_err(|e| e.to_string())
+}
+
+/// The length of a screen recording in seconds.
+pub fn video_duration(path: &Path) -> Option<f64> {
+    match path.extension()?.to_str()? {
+        "mp4" => mp4_duration(path),
+        "mkv" | "webm" => matroska_duration(path),
+        _ => None,
+    }
+}
+
+/// The length of a Matroska or WebM file, from the `Info` element near its start.
+fn matroska_duration(path: &Path) -> Option<f64> {
+    let mut head = Vec::new();
+    File::open(path).ok()?.take(64 * 1024).read_to_end(&mut head).ok()?;
+    // The value of the element with this id: the id, a length on one or more bytes, the bytes
+    let value = |id: &[u8], from: usize| -> Option<(usize, &[u8])> {
+        let at = from + head[from..].windows(id.len()).position(|w| w == id)? + id.len();
+        let first = *head.get(at)?;
+        let width = first.leading_zeros() as usize + 1;
+        if width > 8 {
+            return None;
+        }
+        let rest = head.get(at + 1..at + width)?;
+        let size = rest.iter().fold((first as u64) & (0xff >> width), |n, b| (n << 8) | *b as u64) as usize;
+        Some((at, head.get(at + width..(at + width).checked_add(size)?)?))
+    };
+    let (info, _) = value(&[0x15, 0x49, 0xA9, 0x66], 0).unwrap_or((0, &[]));
+    if info == 0 {
+        return None;
+    }
+    let scale = value(&[0x2A, 0xD7, 0xB1], info).map_or(1_000_000, |(_, v)| v.iter().fold(0u64, |n, b| (n << 8) | *b as u64));
+    let (_, raw) = value(&[0x44, 0x89], info)?;
+    let length = match raw.len() {
+        4 => f32::from_be_bytes(raw.try_into().ok()?) as f64,
+        8 => f64::from_be_bytes(raw.try_into().ok()?),
+        _ => return None,
+    };
+    Some(length * scale as f64 / 1e9)
 }
 
 /// The length of an MP4 file in seconds, from its `mvhd` header (no program is started: the library reads every file).
@@ -198,9 +301,24 @@ mod tests {
     #[test]
     fn the_sound_is_aligned_on_the_end_of_the_image() {
         let (v, s, o) = (Path::new("/v.mkv"), Path::new("/s.wav"), Path::new("/o.mp4"));
-        assert!(mux_arguments(v, Some(s), 0.8, o).windows(2).any(|w| w == ["-ss", "0.800"]));
-        assert!(mux_arguments(v, Some(s), -0.25, o).windows(2).any(|w| w == ["-itsoffset", "0.250"]));
-        assert!(!mux_arguments(v, None, 0.0, o).contains(&"-map".to_string()));
+        assert!(mux_arguments(v, Some(s), 0.8, "mp4", o).windows(2).any(|w| w == ["-ss", "0.800"]));
+        assert!(mux_arguments(v, Some(s), -0.25, "mp4", o).windows(2).any(|w| w == ["-itsoffset", "0.250"]));
+        assert!(!mux_arguments(v, None, 0.0, "mp4", o).contains(&"-map".to_string()));
+    }
+
+    #[test]
+    fn each_format_has_its_codecs_and_matroska_has_a_length() {
+        let (v, s, o) = (Path::new("/v.mkv"), Path::new("/s.wav"), Path::new("/o"));
+        assert!(mux_arguments(v, Some(s), 0.0, "webm", o).windows(2).any(|w| w == ["-c:a", "libopus"]));
+        assert!(mux_arguments(v, Some(s), 0.0, "webm", o).windows(2).any(|w| w == ["-c:v", "libvpx-vp9"]));
+        assert!(mux_arguments(v, None, 0.0, "mkv", o).windows(2).any(|w| w == ["-c:v", "copy"]));
+        let mut file = vec![0x1A, 0x45, 0xDF, 0xA3, 0x80, 0x15, 0x49, 0xA9, 0x66, 0x92];
+        file.extend([0x2A, 0xD7, 0xB1, 0x83, 0x0F, 0x42, 0x40, 0x44, 0x89, 0x88]);
+        file.extend(6500f64.to_be_bytes());
+        let path = std::env::temp_dir().join(format!("fili-recorder-ebml-{}.mkv", std::process::id()));
+        fs::write(&path, file).unwrap();
+        assert_eq!(video_duration(&path), Some(6.5));
+        let _ = fs::remove_file(path);
     }
 
     #[test]

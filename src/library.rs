@@ -19,7 +19,7 @@ pub struct Entry {
     pub size: u64,
     /// "mix" (both sides in one file), "input" or "output" (one side, in the separate mode).
     pub kind: &'static str,
-    /// "opus", "mp3", "wav" or "mp4" (a screen recording).
+    /// "opus", "mp3", "wav", or "mp4", "mkv", "webm" (a screen recording).
     pub format: &'static str,
 }
 
@@ -54,18 +54,18 @@ pub fn list(dir: &Path) -> Vec<Entry> {
             if file.starts_with('.') {
                 return None;
             }
-            let video = path.extension().is_some_and(|e| e == "mp4");
-            let format = if video { None } else { Some(Format::from_path(&path)?) };
+            let video = path.extension().and_then(|e| screen::FORMATS.iter().find(|f| e == **f).copied());
+            let format = if video.is_some() { None } else { Some(Format::from_path(&path)?) };
             let stem = path.file_stem()?.to_string_lossy().into_owned();
             let meta = e.metadata().ok()?;
             let duration = match format {
                 Some(f) => codec::duration(&path, f)?,
-                None => screen::mp4_duration(&path)?,
+                None => screen::video_duration(&path)?,
             };
             let end = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
             Some(Entry {
-                kind: if video { "screen" } else { kind_of(&stem) },
-                format: format.map_or("mp4", Format::name),
+                kind: if video.is_some() { "screen" } else { kind_of(&stem) },
+                format: video.unwrap_or_else(|| format.map_or("", Format::name)),
                 name: stem,
                 when: end.saturating_sub(duration as u64),
                 duration,

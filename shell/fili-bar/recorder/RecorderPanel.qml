@@ -47,8 +47,8 @@ ColumnLayout {
             return;
         message = "";
         failed = false;
-        // An area is drawn on the screen: the panel must be out of the way
-        if (!rec && info.screen === "area") {
+        // An area is drawn, or a window picked: the panel must be out of the way
+        if (!rec && (info.screen === "area" || info.screen === "window")) {
             FiliPanel.close();
             FiliTheme.run(cmd + " toggle");
             return;
@@ -147,7 +147,7 @@ ColumnLayout {
         enabled: !view.rec
         opacity: enabled ? 1 : 0.5
         model: [{ label: FiliI18n.tr("None"), value: "none" }, { label: FiliI18n.tr("Whole screen"), value: "screen" },
-                { label: FiliI18n.tr("Area to select"), value: "area" }]
+                { label: FiliI18n.tr("Area to select"), value: "area" }, { label: FiliI18n.tr("Window to pick"), value: "window" }]
         current: view.info.screen ?? "none"
         placeholder: view.info.screen ?? "none"
         onPicked: v => view.choose("screen", v)

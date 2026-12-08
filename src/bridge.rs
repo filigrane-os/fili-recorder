@@ -142,8 +142,9 @@ pub mod qobject {
         // "opus", "mp3" or "wav": the format the next recording is saved in
         #[qproperty(QString, format, READ, NOTIFY = changed)]
         #[qproperty(QString, dir, READ, NOTIFY = changed)]
-        // "none", "screen" or "area": whether the next recording films the screen
+        // "none", "screen", "area" or "window": whether the next recording films the screen, and the format of the video
         #[qproperty(QString, screen, READ, NOTIFY = changed)]
+        #[qproperty(QString, video_format, cxx_name = "videoFormat", READ, NOTIFY = changed)]
         // Result of the last action: where the file went, or the error
         #[qproperty(QString, message, READ, NOTIFY = changed)]
         #[qproperty(bool, failed, READ, NOTIFY = changed)]
@@ -215,6 +216,7 @@ use std::{path::PathBuf, pin::Pin};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
+use crate::screen;
 use crate::{codec, i18n, library, player::Player, recorder, theme, window};
 
 fn home() -> String {
@@ -532,6 +534,7 @@ pub struct CassetteRust {
     format: QString,
     dir: QString,
     screen: QString,
+    video_format: QString,
     message: QString,
     failed: bool,
     entries: Vec<library::Entry>,
@@ -560,6 +563,7 @@ impl Default for CassetteRust {
             format: QString::from("opus"),
             dir: QString::default(),
             screen: QString::from("none"),
+            video_format: QString::from("mp4"),
             message: QString::default(),
             failed: false,
             entries: Vec::new(),
@@ -595,6 +599,10 @@ impl qobject::Cassette {
         let screen = session.as_ref().map_or(set.screen.clone(), |s| if s.screen.is_empty() { "none".into() } else { s.screen.clone() });
         let format =
             session.as_ref().filter(|s| !s.format.is_empty()).map_or(set.format.name().to_string(), |s| s.format.clone());
+        let video_format = session
+            .as_ref()
+            .filter(|s| !s.video_format.is_empty())
+            .map_or(set.video_format.clone(), |s| s.video_format.clone());
         let same = self.recording == recording
             && self.saving == saving
             && self.rec_start == start
@@ -603,6 +611,7 @@ impl qobject::Cassette {
             && self.mix == set.mix
             && self.format.to_string() == format
             && self.screen.to_string() == screen
+            && self.video_format.to_string() == video_format
             && self.dir.to_string() == dir;
         if !same {
             let mut me = self.as_mut().rust_mut();
@@ -615,6 +624,7 @@ impl qobject::Cassette {
             me.format = QString::from(&format);
             me.dir = QString::from(&dir);
             me.screen = QString::from(&screen);
+            me.video_format = QString::from(&video_format);
         }
         !same
     }
@@ -682,7 +692,7 @@ impl qobject::Cassette {
     pub fn play(mut self: Pin<&mut Self>, path: &QString) {
         let path = PathBuf::from(path.to_string());
         // A screen recording is watched in the video player of the system
-        if path.extension().is_some_and(|e| e == "mp4") {
+        if path.extension().is_some_and(|x| screen::FORMATS.iter().any(|f| x == *f)) {
             self.as_mut().stop_play();
             open_in_system(&path);
             return;
@@ -749,7 +759,7 @@ impl qobject::Cassette {
         // Screen recordings are not part of the playlist
         let target = self
             .index_of(&self.current.to_string())
-            .and_then(|i| self.entries[i + 1..].iter().find(|e| e.format != "mp4"))
+            .and_then(|i| self.entries[i + 1..].iter().find(|e| e.kind != "screen"))
             .map(|e| e.path.display().to_string());
         match target {
             Some(p) => self.as_mut().play(&QString::from(&p)),
@@ -765,7 +775,7 @@ impl qobject::Cassette {
         }
         let target = self
             .index_of(&self.current.to_string())
-            .and_then(|i| self.entries[..i].iter().rev().find(|e| e.format != "mp4"))
+            .and_then(|i| self.entries[..i].iter().rev().find(|e| e.kind != "screen"))
             .map(|e| e.path.display().to_string());
         match target {
             Some(p) => self.as_mut().play(&QString::from(&p)),
@@ -845,6 +855,7 @@ impl qobject::Cassette {
                 "mode" => me.mix = value != "separate",
                 "format" => me.format = QString::from(&value),
                 "screen" => me.screen = QString::from(&value),
+                "video_format" => me.video_format = QString::from(&value),
                 _ => {}
             }
             self.as_mut().changed();

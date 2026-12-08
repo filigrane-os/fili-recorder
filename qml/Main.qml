@@ -77,7 +77,13 @@ ApplicationWindow {
     readonly property bool nothingChosen: !filmed && cas.input === "none" && cas.output === "none"
     readonly property var screens: [
         { label: Fili.tr("None"), value: "none" }, { label: Fili.tr("Whole screen"), value: "screen" },
-        { label: Fili.tr("Area to select"), value: "area" }
+        { label: Fili.tr("Area to select"), value: "area" },
+        { label: Fili.tr("Window to pick"), value: "window" }
+    ]
+    readonly property var videoFormats: [
+        { label: "MP4", value: "mp4", hint: Fili.tr("Plays everywhere") },
+        { label: "MKV", value: "mkv", hint: Fili.tr("Open format, for editing and archiving") },
+        { label: "WebM", value: "webm", hint: Fili.tr("For the web; takes longer to save") }
     ]
     readonly property var formats: [
         { label: Fili.tr("Opus · small, best for voice"), value: "opus", hint: Fili.tr("About 29 MB per hour") },
@@ -256,7 +262,7 @@ ApplicationWindow {
         return {
             mode: mode, section: section, kind: kind, count: cas.count, selected: selectedItem ? selectedItem.path : "",
             playing: cas.playing, paused: cas.paused, current: cas.current, position: cas.position, duration: cas.duration,
-            recording: cas.recording, saving: cas.saving, input: cas.input, output: cas.output, screen: cas.screen, mix: cas.mix, folder: cas.dir
+            recording: cas.recording, saving: cas.saving, input: cas.input, output: cas.output, screen: cas.screen, videoFormat: cas.videoFormat, mix: cas.mix, folder: cas.dir
         };
     }
     Connections {
@@ -903,7 +909,6 @@ ApplicationWindow {
             }
             Item { width: 1; height: FiliTheme.space1 }
             Text {
-                visible: !win.filmed
                 text: Fili.tr("Format")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
@@ -911,17 +916,15 @@ ApplicationWindow {
                 color: FiliTheme.muted
             }
             FiliSelect {
-                visible: !win.filmed
                 width: parent.width
                 enabledState: !cas.recording
-                model: win.formats
-                current: cas.format
-                placeholder: cas.format
-                onPicked: v => cas.setChoice("format", v)
+                model: win.filmed ? win.videoFormats : win.formats
+                current: win.filmed ? cas.videoFormat : cas.format
+                placeholder: current
+                onPicked: v => cas.setChoice(win.filmed ? "video_format" : "format", v)
             }
             Text {
-                visible: !win.filmed
-                text: (win.formats.find(f => f.value === cas.format) ?? { hint: "" }).hint
+                text: ((win.filmed ? win.videoFormats : win.formats).find(f => f.value === (win.filmed ? cas.videoFormat : cas.format)) ?? { hint: "" }).hint
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.muted
