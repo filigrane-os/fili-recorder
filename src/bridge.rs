@@ -224,7 +224,13 @@ fn home() -> String {
 }
 
 fn open_in_system(path: &std::path::Path) {
-    let child = std::process::Command::new("xdg-open")
+    let mut command = std::process::Command::new("xdg-open");
+    // What belongs to this window must not reach the other application: with the QML folders of `make run`, the video
+    // player would load the interface of Cassette and show nothing
+    for key in ["FILI_QML_DIR", "FILI_UI_QML", "FILI_UI", "QT_QUICK_BACKEND"] {
+        command.env_remove(key);
+    }
+    let child = command
         .arg(path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -807,6 +813,7 @@ impl qobject::Cassette {
                 }
             }
             Err(e) => {
+                log::warn!("recorder: {e}");
                 me.failed = true;
                 me.message = QString::from(&e);
             }

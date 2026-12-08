@@ -875,6 +875,15 @@ ApplicationWindow {
                 placeholder: cas.screen
                 onPicked: v => cas.setChoice("screen", v)
             }
+            Text {
+                visible: cas.screen === "window" || cas.screen === "area"
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: cas.screen === "window" ? Fili.tr("After Start, click the window to film. Escape cancels.") : Fili.tr("After Start, draw the area with the mouse. Escape cancels.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.muted
+            }
             Item { width: 1; height: FiliTheme.space1 }
             Text {
                 text: Fili.tr("Input")

@@ -47,7 +47,11 @@ fn niri(args: &[&str]) -> Option<serde_json::Value> {
 /// The window clicked by the user (Escape: none).
 fn pick_window() -> Result<Option<Target>, String> {
     let picked = niri(&["pick-window"]).ok_or("niri does not answer")?;
-    let Some(id) = picked.get("id").and_then(|v| v.as_u64()) else { return Ok(None) };
+    let Some(id) = picked.get("id").and_then(|v| v.as_u64()) else {
+        log::info!("window pick: cancelled");
+        return Ok(None);
+    };
+    log::info!("window pick: window {id}");
     let size = |i: usize| picked.pointer(&format!("/layout/window_size/{i}")).and_then(|v| v.as_f64());
     let scale = niri(&["focused-output"]).and_then(|o| o.pointer("/logical/scale")?.as_f64()).unwrap_or(1.0);
     let (width, height) = (size(0).ok_or("the size of the window is unknown")?, size(1).ok_or("the size of the window is unknown")?);
