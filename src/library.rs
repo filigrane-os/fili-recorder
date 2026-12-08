@@ -6,6 +6,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::codec::{self, Format};
 use crate::recorder::json_str;
+use crate::screen;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -18,7 +19,7 @@ pub struct Entry {
     pub size: u64,
     /// "mix" (both sides in one file), "input" or "output" (one side, in the separate mode).
     pub kind: &'static str,
-    /// "opus", "mp3" or "wav".
+    /// "opus", "mp3", "wav", or "mp4", "mkv", "webm" (a screen recording).
     pub format: &'static str,
 }
 
@@ -32,7 +33,17 @@ fn kind_of(stem: &str) -> &'static str {
     }
 }
 
-/// The recordings of a folder (WAV, Opus, MP3), newest first; hidden files (the parts of a recording in progress) are left out.
+/// The recordings of the sound folder and of the videos folder together, newest first.
+pub fn list_all(dir: &Path, videos: &Path) -> Vec<Entry> {
+    let mut out = list(dir);
+    if videos != dir {
+        out.extend(list(videos));
+        out.sort_by(|a, b| b.when.cmp(&a.when).then_with(|| b.name.cmp(&a.name)));
+    }
+    out
+}
+
+/// The recordings of a folder (WAV, Opus, MP3, MP4), newest first; hidden files (the parts of a recording in progress) are left out.
 pub fn list(dir: &Path) -> Vec<Entry> {
     let Ok(read) = fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<Entry> = read
@@ -43,14 +54,18 @@ pub fn list(dir: &Path) -> Vec<Entry> {
             if file.starts_with('.') {
                 return None;
             }
-            let format = Format::from_path(&path)?;
+            let video = path.extension().and_then(|e| screen::FORMATS.iter().find(|f| e == **f).copied());
+            let format = if video.is_some() { None } else { Some(Format::from_path(&path)?) };
             let stem = path.file_stem()?.to_string_lossy().into_owned();
             let meta = e.metadata().ok()?;
-            let duration = codec::duration(&path, format)?;
+            let duration = match format {
+                Some(f) => codec::duration(&path, f)?,
+                None => screen::video_duration(&path)?,
+            };
             let end = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
             Some(Entry {
-                kind: kind_of(&stem),
-                format: format.name(),
+                kind: if video.is_some() { "screen" } else { kind_of(&stem) },
+                format: video.unwrap_or_else(|| format.map_or("", Format::name)),
                 name: stem,
                 when: end.saturating_sub(duration as u64),
                 duration,

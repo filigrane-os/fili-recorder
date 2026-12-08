@@ -26,12 +26,46 @@ ApplicationWindow {
 
     Cassette { id: cas }
 
+    // A screen recording being watched (empty: none, the sound player has the transport)
+    property string video: ""
+    function play(path) {
+        video = "";
+        if (/\.(mp4|mkv|webm)$/.test(path)) {
+            cas.stopPlay();
+            video = path;
+        } else
+            cas.play(path);
+    }
+    QtObject {
+        id: deck
+        readonly property var picture: videoLoader.item
+        readonly property bool filming: win.video !== ""
+        readonly property bool playing: filming ? picture !== null : cas.playing
+        readonly property bool paused: filming ? (picture?.paused ?? false) : cas.paused
+        readonly property string current: filming ? win.video : cas.current
+        readonly property real position: filming ? (picture?.position ?? 0) : cas.position
+        readonly property real duration: filming ? (picture?.duration ?? 0) : cas.duration
+        function togglePause() { filming ? picture?.toggle() : cas.togglePause(); }
+        function stop() { filming ? win.video = "" : cas.stopPlay(); }
+        function seekTo(seconds) { filming ? picture?.seek(seconds) : cas.seekTo(seconds); }
+        function seekBy(seconds) { filming ? picture?.seek(position + seconds) : cas.seekBy(seconds); }
+        // From a video, previous and next go through the videos of the list
+        function step(by) {
+            const videos = win.items.filter(e => e.kind === "screen").map(e => e.path);
+            const at = videos.indexOf(win.video) + by;
+            if (at >= 0 && at < videos.length)
+                win.play(videos[at]);
+        }
+        function next() { filming ? step(1) : cas.next(); }
+        function prev() { filming ? (position > 3 ? seekTo(0) : step(-1)) : cas.prev(); }
+    }
+
     // Glyphs of Fili Icons (the codes above U+FFFF need fromCodePoint)
     readonly property var g: ({
         play: "", pause: "", stop: String.fromCodePoint(0xf2f15), prev: String.fromCodePoint(0xf2f11),
         next: String.fromCodePoint(0xf2f12), back: String.fromCodePoint(0xf2f13), fwd: String.fromCodePoint(0xf2f14),
         folder: String.fromCodePoint(0xf2f16), mix: String.fromCodePoint(0xf2f17), mic: "", out: "",
-        trash: "", rec: "", cassette: String.fromCodePoint(0xf2f10), search: ""
+        trash: "", rec: "", cassette: String.fromCodePoint(0xf2f10), screen: "\uf108", search: ""
     })
 
     // ---- State -------------------------------------------------------------------------------------------------
@@ -73,6 +107,18 @@ ApplicationWindow {
     property var sources: ({ inputs: [], outputs: [], default_input: "", default_output: "" })
 
     readonly property var all: JSON.parse(cas.recordings)
+    readonly property bool filmed: cas.screen !== "none"
+    readonly property bool nothingChosen: !filmed && cas.input === "none" && cas.output === "none"
+    readonly property var screens: [
+        { label: Fili.tr("None"), value: "none" }, { label: Fili.tr("Whole screen"), value: "screen" },
+        { label: Fili.tr("Area to select"), value: "area" },
+        { label: Fili.tr("Window to pick"), value: "window" }
+    ]
+    readonly property var videoFormats: [
+        { label: "MP4", value: "mp4", hint: Fili.tr("Plays everywhere") },
+        { label: "MKV", value: "mkv", hint: Fili.tr("Open format, for editing and archiving") },
+        { label: "WebM", value: "webm", hint: Fili.tr("For the web; takes longer to save") }
+    ]
     readonly property var formats: [
         { label: Fili.tr("Opus · small, best for voice"), value: "opus", hint: Fili.tr("About 29 MB per hour") },
         { label: Fili.tr("MP3 · plays everywhere"), value: "mp3", hint: Fili.tr("About 43 MB per hour") },
@@ -118,10 +164,10 @@ ApplicationWindow {
     readonly property string sectionTitle: kind !== "" ? kindLabel(kind) : ({ all: Fili.tr("All recordings"), today: Fili.tr("Today"), week: Fili.tr("Last 7 days"), older: Fili.tr("Older") })[section]
 
     function kindLabel(k) {
-        return k === "mix" ? Fili.tr("Both sides") : k === "input" ? Fili.tr("Microphone") : Fili.tr("Speakers");
+        return k === "screen" ? Fili.tr("Screen") : k === "mix" ? Fili.tr("Both sides") : k === "input" ? Fili.tr("Microphone") : Fili.tr("Speakers");
     }
     function kindGlyph(k) {
-        return k === "input" ? g.mic : k === "output" ? g.out : g.mix;
+        return k === "screen" ? g.screen : k === "input" ? g.mic : k === "output" ? g.out : g.mix;
     }
     function clock(s) {
         s = Math.max(0, Math.floor(s));
@@ -212,12 +258,12 @@ ApplicationWindow {
         "mode-library": { on: () => true, run: () => win.setMode("library") },
         "mode-record": { on: () => true, run: () => win.setMode("record") },
         "record-toggle": { on: () => !cas.saving, run: () => win.toggleRecord() },
-        "play-pause": { on: () => cas.playing || win.selectedItem !== null, run: () => cas.playing ? cas.togglePause() : win.playSelected() },
-        "stop": { on: () => cas.playing, run: () => cas.stopPlay() },
-        "next": { on: () => cas.playing, run: () => cas.next() },
-        "prev": { on: () => cas.playing, run: () => cas.prev() },
-        "seek-back": { on: () => cas.playing, run: () => cas.seekBy(-10) },
-        "seek-forward": { on: () => cas.playing, run: () => cas.seekBy(10) },
+        "play-pause": { on: () => deck.playing || win.selectedItem !== null, run: () => deck.playing ? deck.togglePause() : win.playSelected() },
+        "stop": { on: () => deck.playing, run: () => deck.stop() },
+        "next": { on: () => deck.playing, run: () => deck.next() },
+        "prev": { on: () => deck.playing, run: () => deck.prev() },
+        "seek-back": { on: () => deck.playing, run: () => deck.seekBy(-10) },
+        "seek-forward": { on: () => deck.playing, run: () => deck.seekBy(10) },
         "play-selected": { on: () => win.selectedItem !== null, run: () => win.playSelected() },
         "rename": { on: () => win.selectedItem !== null && win.mode === "library", run: () => win.startRename() },
         "trash": { on: () => win.selectedItem !== null, run: () => win.trashSelected() },
@@ -249,8 +295,8 @@ ApplicationWindow {
     function stateJson() {
         return {
             mode: mode, section: section, kind: kind, count: cas.count, selected: selectedItem ? selectedItem.path : "",
-            playing: cas.playing, paused: cas.paused, current: cas.current, position: cas.position, duration: cas.duration,
-            recording: cas.recording, saving: cas.saving, input: cas.input, output: cas.output, mix: cas.mix, folder: cas.dir
+            playing: deck.playing, paused: deck.paused, current: deck.current, position: deck.position, duration: deck.duration,
+            recording: cas.recording, saving: cas.saving, input: cas.input, output: cas.output, screen: cas.screen, videoFormat: cas.videoFormat, mix: cas.mix, folder: cas.dir
         };
     }
     Connections {
@@ -271,11 +317,14 @@ ApplicationWindow {
 
     function playSelected() {
         if (selectedItem)
-            cas.play(selectedItem.path);
+            play(selectedItem.path);
     }
     function trashSelected() {
-        if (selectedItem)
+        if (selectedItem) {
+            if (selectedItem.path === video)
+                video = "";
             cas.trash(selectedItem.path);
+        }
     }
     function openSearch() {
         searchOpen = true;
@@ -296,10 +345,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+W"; enabled: win.windowButtons; onActivated: windowPanel.visible ? windowPanel.close() : windowPanel.open() }
     Shortcut { sequence: "Space"; enabled: win.mode === "library" && !win.typing && !win.aboutOpen; onActivated: win.runAction("play-pause") }
     Shortcut { sequence: "Return"; enabled: win.mode === "library" && !win.typing && !win.aboutOpen; onActivated: win.playSelected() }
-    Shortcut { sequence: "Left"; enabled: win.mode === "library" && !win.typing && cas.playing; onActivated: cas.seekBy(-10) }
-    Shortcut { sequence: "Right"; enabled: win.mode === "library" && !win.typing && cas.playing; onActivated: cas.seekBy(10) }
-    Shortcut { sequence: "Ctrl+Left"; enabled: cas.playing; onActivated: cas.prev() }
-    Shortcut { sequence: "Ctrl+Right"; enabled: cas.playing; onActivated: cas.next() }
+    Shortcut { sequence: "Left"; enabled: win.mode === "library" && !win.typing && deck.playing; onActivated: deck.seekBy(-10) }
+    Shortcut { sequence: "Right"; enabled: win.mode === "library" && !win.typing && deck.playing; onActivated: deck.seekBy(10) }
+    Shortcut { sequence: "Ctrl+Left"; enabled: deck.playing; onActivated: deck.prev() }
+    Shortcut { sequence: "Ctrl+Right"; enabled: deck.playing; onActivated: deck.next() }
     Shortcut { sequence: "F2"; enabled: win.mode === "library" && !win.typing && win.selectedItem !== null && !win.aboutOpen; onActivated: win.startRename() }
     Shortcut { sequence: "Delete"; enabled: win.mode === "library" && !win.typing && win.selectedItem !== null; onActivated: win.trashSelected() }
     Shortcut {
@@ -310,6 +359,8 @@ ApplicationWindow {
                 list.forceActiveFocus();
             } else if (win.aboutOpen)
                 win.aboutOpen = false;
+            else if (win.video !== "")
+                win.video = "";
             else if (win.searchOpen || search.text !== "") {
                 search.text = "";
                 win.searchOpen = false;
@@ -426,7 +477,8 @@ ApplicationWindow {
                 { section: "week", kind: "", label: Fili.tr("Last 7 days"), short: Fili.tr("7 days") }, { section: "older", kind: "", label: Fili.tr("Older"), short: "" }] },
             { title: Fili.tr("Kind"), rows: [
                 { section: "all", kind: "mix", label: Fili.tr("Both sides"), short: "" }, { section: "all", kind: "input", label: Fili.tr("Microphone"), short: Fili.tr("Mic") },
-                { section: "all", kind: "output", label: Fili.tr("Speakers"), short: "" }] }
+                { section: "all", kind: "output", label: Fili.tr("Speakers"), short: "" },
+                { section: "all", kind: "screen", label: Fili.tr("Screen"), short: "" }] }
         ]
         Repeater {
             model: side.groups
@@ -545,7 +597,7 @@ ApplicationWindow {
                 id: row
                 required property var modelData
                 required property int index
-                readonly property bool playing: modelData.path === cas.current
+                readonly property bool playing: modelData.path === deck.current
                 width: ListView.view.width
                 height: FiliTheme.rowHeight
                 color: ListView.isCurrentItem ? (rowArea2.containsMouse ? FiliTheme.selectionHover : FiliTheme.selection) : rowArea2.containsMouse ? FiliTheme.hoverFill : index % 2 === 1 ? FiliTheme.alpha(FiliTheme.surface, 0.5) : "transparent"
@@ -555,7 +607,7 @@ ApplicationWindow {
                         width: 28
                         height: parent.height
                         verticalAlignment: Text.AlignVCenter
-                        text: row.playing ? (cas.paused ? win.g.pause : win.g.play) : win.kindGlyph(row.modelData.kind)
+                        text: row.playing ? (deck.paused ? win.g.pause : win.g.play) : win.kindGlyph(row.modelData.kind)
                         font.family: FiliTheme.icons
                         font.pixelSize: 14
                         color: row.playing ? FiliTheme.accentColor : FiliTheme.muted
@@ -660,7 +712,7 @@ ApplicationWindow {
                     onPressed: list.currentIndex = row.index
                     onDoubleClicked: m => {
                         if (m.button === Qt.LeftButton)
-                            cas.play(row.modelData.path);
+                            win.play(row.modelData.path);
                     }
                     onClicked: m => {
                         if (m.button === Qt.RightButton) {
@@ -698,6 +750,18 @@ ApplicationWindow {
             anchors { top: list.top; bottom: list.bottom; right: list.right }
         }
 
+        Loader {
+            id: videoLoader
+            anchors { top: parent.top; left: parent.left; right: parent.right; bottom: transport.top }
+            active: win.video !== ""
+            z: 2
+            Component {
+                id: videoPane
+                VideoPane { path: win.video }
+            }
+            sourceComponent: active ? videoPane : null
+        }
+
         // Player: previous, back 10 s, play / pause, forward 10 s, next; the position and the length around the bar
         Rectangle {
             id: transport
@@ -714,20 +778,20 @@ ApplicationWindow {
                 x: FiliTheme.margin
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: FiliTheme.space1
-                FiliIconButton { glyph: win.g.prev; enabledState: cas.playing; onClicked: cas.prev(); Accessible.name: Fili.tr("Previous") }
-                FiliIconButton { glyph: win.g.back; enabledState: cas.playing; onClicked: cas.seekBy(-10); Accessible.name: Fili.tr("Back 10 seconds") }
+                FiliIconButton { glyph: win.g.prev; enabledState: deck.playing; onClicked: deck.prev(); Accessible.name: Fili.tr("Previous") }
+                FiliIconButton { glyph: win.g.back; enabledState: deck.playing; onClicked: deck.seekBy(-10); Accessible.name: Fili.tr("Back 10 seconds") }
                 Rectangle {
                     id: playButton
                     width: 40
                     height: 30
                     radius: FiliTheme.radiusControl
-                    readonly property bool usable: cas.playing || win.selectedItem !== null
+                    readonly property bool usable: deck.playing || win.selectedItem !== null
                     color: !usable ? "transparent" : playArea.pressed ? FiliTheme.surfaceActive : playArea.containsMouse ? FiliTheme.surfaceHover : FiliTheme.surface
                     border.width: FiliTheme.borderWidth
                     border.color: FiliTheme.border
                     Text {
                         anchors.centerIn: parent
-                        text: cas.playing && !cas.paused ? win.g.pause : win.g.play
+                        text: deck.playing && !deck.paused ? win.g.pause : win.g.play
                         font.family: FiliTheme.icons
                         font.pixelSize: 18
                         color: playButton.usable ? FiliTheme.accentColor : FiliTheme.muted
@@ -740,17 +804,17 @@ ApplicationWindow {
                         onClicked: win.runAction("play-pause")
                     }
                     Accessible.role: Accessible.Button
-                    Accessible.name: cas.playing && !cas.paused ? Fili.tr("Pause") : Fili.tr("Play")
+                    Accessible.name: deck.playing && !deck.paused ? Fili.tr("Pause") : Fili.tr("Play")
                 }
-                FiliIconButton { glyph: win.g.fwd; enabledState: cas.playing; onClicked: cas.seekBy(10); Accessible.name: Fili.tr("Forward 10 seconds") }
-                FiliIconButton { glyph: win.g.next; enabledState: cas.playing; onClicked: cas.next(); Accessible.name: Fili.tr("Next") }
-                FiliIconButton { glyph: win.g.stop; enabledState: cas.playing; onClicked: cas.stopPlay(); Accessible.name: Fili.tr("Stop") }
+                FiliIconButton { glyph: win.g.fwd; enabledState: deck.playing; onClicked: deck.seekBy(10); Accessible.name: Fili.tr("Forward 10 seconds") }
+                FiliIconButton { glyph: win.g.next; enabledState: deck.playing; onClicked: deck.next(); Accessible.name: Fili.tr("Next") }
+                FiliIconButton { glyph: win.g.stop; enabledState: deck.playing; onClicked: deck.stop(); Accessible.name: Fili.tr("Stop") }
             }
             Text {
                 id: elapsed
                 anchors { left: controls.right; leftMargin: FiliTheme.space4; verticalCenter: parent.verticalCenter }
                 width: 52
-                text: win.clock(cas.position)
+                text: win.clock(deck.position)
                 horizontalAlignment: Text.AlignRight
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
@@ -761,7 +825,7 @@ ApplicationWindow {
                 id: bar
                 anchors { left: elapsed.right; leftMargin: FiliTheme.space2; right: remaining.left; rightMargin: FiliTheme.space2; verticalCenter: parent.verticalCenter }
                 height: 20
-                readonly property real fraction: cas.duration > 0 ? Math.min(1, cas.position / cas.duration) : 0
+                readonly property real fraction: deck.duration > 0 ? Math.min(1, deck.position / deck.duration) : 0
                 Rectangle {
                     anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
                     height: 4
@@ -777,7 +841,7 @@ ApplicationWindow {
                     }
                 }
                 Rectangle {
-                    visible: cas.playing
+                    visible: deck.playing
                     x: (bar.width - width) * bar.fraction
                     anchors.verticalCenter: parent.verticalCenter
                     width: 12
@@ -789,12 +853,12 @@ ApplicationWindow {
                 }
                 MouseArea {
                     anchors.fill: parent
-                    enabled: cas.playing
+                    enabled: deck.playing
                     cursorShape: Qt.PointingHandCursor
-                    onPressed: m => cas.seekTo(Math.max(0, Math.min(1, m.x / width)) * cas.duration)
+                    onPressed: m => deck.seekTo(Math.max(0, Math.min(1, m.x / width)) * deck.duration)
                     onPositionChanged: m => {
                         if (pressed)
-                            cas.seekTo(Math.max(0, Math.min(1, m.x / width)) * cas.duration);
+                            deck.seekTo(Math.max(0, Math.min(1, m.x / width)) * deck.duration);
                     }
                 }
                 Accessible.role: Accessible.Slider
@@ -804,7 +868,7 @@ ApplicationWindow {
                 id: remaining
                 anchors { right: nowPlaying.left; rightMargin: FiliTheme.space3; verticalCenter: parent.verticalCenter }
                 width: 52
-                text: cas.playing ? "−" + win.clock(cas.duration - cas.position) : ""
+                text: deck.playing ? "−" + win.clock(deck.duration - deck.position) : ""
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.textSecondary
@@ -815,7 +879,7 @@ ApplicationWindow {
                 width: Math.min(220, Math.max(0, library.width * 0.22))
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideMiddle
-                text: cas.playing ? cas.current.split("/").pop().replace(/\.wav$/, "") : ""
+                text: deck.playing ? deck.current.split("/").pop().replace(/\.(wav|mp4|mkv|webm)$/, "") : ""
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.textSecondary
@@ -840,13 +904,38 @@ ApplicationWindow {
             }
             Text {
                 width: parent.width
-                text: Fili.tr("Both are optional. A call or a meeting: the microphone is you, the output is the voices of the others.")
+                text: Fili.tr("Everything is optional. A call or a meeting: the microphone is you, the output is the voices of the others.")
                 wrapMode: Text.Wrap
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.size
                 color: FiliTheme.textSecondary
             }
             Item { width: 1; height: FiliTheme.space2 }
+            Text {
+                text: Fili.tr("Screen")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                font.weight: FiliTheme.weightAccent
+                color: FiliTheme.muted
+            }
+            FiliSelect {
+                width: parent.width
+                enabledState: !cas.recording
+                model: win.screens
+                current: cas.screen
+                placeholder: cas.screen
+                onPicked: v => cas.setChoice("screen", v)
+            }
+            Text {
+                visible: cas.screen === "window" || cas.screen === "area"
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: cas.screen === "window" ? Fili.tr("After Start, click the window to film. Escape cancels.") : Fili.tr("After Start, draw the area with the mouse. Escape cancels.")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                color: FiliTheme.muted
+            }
+            Item { width: 1; height: FiliTheme.space1 }
             Text {
                 text: Fili.tr("Input")
                 font.family: FiliTheme.font
@@ -889,19 +978,20 @@ ApplicationWindow {
             FiliSelect {
                 width: parent.width
                 enabledState: !cas.recording
-                model: win.formats
-                current: cas.format
-                placeholder: cas.format
-                onPicked: v => cas.setChoice("format", v)
+                model: win.filmed ? win.videoFormats : win.formats
+                current: win.filmed ? cas.videoFormat : cas.format
+                placeholder: current
+                onPicked: v => cas.setChoice(win.filmed ? "video_format" : "format", v)
             }
             Text {
-                text: (win.formats.find(f => f.value === cas.format) ?? { hint: "" }).hint
+                text: ((win.filmed ? win.videoFormats : win.formats).find(f => f.value === (win.filmed ? cas.videoFormat : cas.format)) ?? { hint: "" }).hint
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.muted
             }
             Item { width: 1; height: FiliTheme.space1 }
             Text {
+                visible: !win.filmed
                 text: Fili.tr("Files")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
@@ -909,6 +999,7 @@ ApplicationWindow {
                 color: FiliTheme.muted
             }
             Row {
+                visible: !win.filmed
                 spacing: FiliTheme.space2
                 Repeater {
                     model: [{ mix: true, label: Fili.tr("One mixed file") }, { mix: false, label: Fili.tr("One file per source") }]
@@ -947,7 +1038,7 @@ ApplicationWindow {
             // Record / stop: the one prominent action of the view
             Rectangle {
                 id: recButton
-                readonly property bool usable: !cas.saving && (cas.recording || cas.input !== "none" || cas.output !== "none")
+                readonly property bool usable: !cas.saving && (cas.recording || !win.nothingChosen)
                 width: parent.width
                 height: 44
                 radius: FiliTheme.radiusControl
@@ -984,9 +1075,9 @@ ApplicationWindow {
                 Accessible.name: cas.recording ? Fili.tr("Stop recording") : Fili.tr("Start recording")
             }
             Text {
-                visible: cas.input === "none" && cas.output === "none" && !cas.recording
+                visible: win.nothingChosen && !cas.recording
                 width: parent.width
-                text: Fili.tr("Choose an input or an output")
+                text: Fili.tr("Choose the screen, an input or an output")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.muted
