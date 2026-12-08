@@ -11,6 +11,8 @@ mod library;
 mod logs;
 mod player;
 mod recorder;
+mod screen;
+mod window_cast;
 mod theme;
 mod window;
 
@@ -32,6 +34,14 @@ fn main() {
         }
         Some("start" | "stop" | "toggle" | "status" | "set" | "folder") => {
             std::process::exit(if recorder::cli(&args[1..]) == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+        }
+        // Internal: the process that films one window (see window_cast.rs)
+        Some("capture-window") => {
+            if let Err(e) = window_cast::run(&args[2..]) {
+                eprintln!("fili-recorder capture-window: {e}");
+                std::process::exit(1);
+            }
+            return;
         }
         Some("ctl") => {
             match ctl::client(&args[2..]) {
@@ -55,6 +65,13 @@ fn main() {
     // QML errors become incidents (fili-incident)
     logs::init("fili-recorder", "filigrane-os/filigrane", env!("CARGO_PKG_VERSION"), theme::incidents_on());
     logs::capture_qt();
+    // This window only: the scene graph on the GPU, through OpenGL, or the picture of a video stays black. The session sets
+    // QT_QUICK_BACKEND=software for the other applications.
+    // SAFETY: no other thread reads the environment yet
+    unsafe {
+        std::env::remove_var("QT_QUICK_BACKEND");
+        std::env::set_var("QSG_RHI_BACKEND", "opengl");
+    }
     let mut app = QGuiApplication::new();
     // Wayland app-id (niri rules, fili-recorder.desktop)
     QGuiApplication::set_desktop_file_name(&QString::from("fili-recorder"));

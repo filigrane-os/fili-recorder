@@ -63,4 +63,4 @@ dev:
 
 run:
 	@test -x $(TARGET_DIR)/fast/fili-recorder || { echo "build first (make dev)" >&2; exit 1; }
-	FILI_QML_DIR=$(CURDIR)/qml FILI_UI_QML=$(abspath $(FILI_UI))/qml QT_QUICK_BACKEND=software $(TARGET_DIR)/fast/fili-recorder $(ARGS)
+	FILI_QML_DIR=$(CURDIR)/qml FILI_UI_QML=$(abspath $(FILI_UI))/qml $(TARGET_DIR)/fast/fili-recorder $(ARGS)
