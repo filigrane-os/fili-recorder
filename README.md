@@ -4,11 +4,30 @@ The sound recorder and player of Filigrane: a Qt Quick window (Rust, cxx-qt) lik
 and an output (what the speakers play), each one optional, so a call or a meeting is recorded whole, and plays the
 recordings back. It only listens, the sound itself is never touched.
 
-- Two modes: **Recordings** (list by date and kind, search, play / pause, previous / next, seek, rename, trash) and **Record** (choose the input and the output, one mixed file or one per source, start / stop).
-- Opus (default, about 29 MB an hour), MP3 or WAV; compression with GStreamer and lame at the end of the recording.
-- Sound through PipeWire (`pw-record`, `pw-cat`); no resident process.
-- Command line: `fili-recorder start | stop | toggle | status | set ... | folder` (also available as `cassette`).
-- Menu in the fili-bar (`dotfiles/config/filigrane/appmenu/fili-recorder.json`) driven by `fili-recorder ctl --pid PID action NAME`.
+## Features
+
+- **Record** an input (microphone), an output (what the speakers play) or both: a call or a meeting is recorded whole, into
+  one mixed file or one per source. Start and stop from the window, the bar or the command line.
+- Opus (default, about 29 MB an hour), MP3 or WAV, compressed at the end of the recording (GStreamer, lame).
+- **Recordings**: list by date and kind, search, play and pause, previous and next, seek and 10 s steps.
+- Rename, move to the trash, copy the name, show in Casier, open the folder, Share (Facteur, Conversations, Bluetooth,
+  LocalSend).
+- The `recorder` module of the fili-bar.
+- Sound through PipeWire (`pw-record`, `pw-cat`); it only listens; no resident process.
+- Command line: `fili-recorder start | stop | toggle | status | set ... | folder` (also `cassette`).
+
+## On the Filigrane desktop
+
+- The whole menu of the window, shortcuts included, in the global menu of the fili-bar.
+- **`ctl`**: `fili-recorder ctl …` drives the open window with named commands, listed in `shell/ctl/` (`fili-api show fili-recorder`) and
+  checked against the code by the CI. Scripts and the assistant call a command by its name instead of reading screenshots or
+  simulating keystrokes: faster, more reliable, and far fewer tokens.
+- **Lia** (optional): the button of the header, "Ask Lia…" in the menu or Mod+Ctrl+Y opens a session scoped to this
+  application, which already knows its commands.
+- Named themes, light, dark and accent followed live; header and status bar can be hidden; window buttons, window actions
+  panel and Minimize.
+- Debug panel (Ctrl+Shift+L) and log; a real bug becomes an incident (nothing is reported without your agreement).
+- About card, French translation, optional settings in `~/.config/filigrane/fili-recorder.toml`.
 
 Files go to `~/Music/Recordings` (`dir` in `~/.config/filigrane/fili-recorder.toml`).
 
