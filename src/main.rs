@@ -11,6 +11,7 @@ mod library;
 mod logs;
 mod player;
 mod recorder;
+mod screen;
 mod theme;
 mod window;
 

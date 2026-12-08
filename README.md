@@ -7,6 +7,8 @@ recordings back. It only listens, the sound itself is never touched.
 - Two modes: **Recordings** (list by date and kind, search, play / pause, previous / next, seek, rename, trash) and **Record** (choose the input and the output, one mixed file or one per source, start / stop).
 - Opus (default, about 29 MB an hour), MP3 or WAV; compression with GStreamer and lame at the end of the recording.
 - Sound through PipeWire (`pw-record`, `pw-cat`); no resident process.
+- Screen recording: the whole focused screen or an area, with the same sound sources, in one MP4 file in
+  `~/Videos/Recordings` (`video_dir`). The image is encoded by the video chip (VAAPI) when possible.
 - Command line: `fili-recorder start | stop | toggle | status | set ... | folder` (also available as `cassette`).
 - Menu in the fili-bar (`dotfiles/config/filigrane/appmenu/fili-recorder.json`) driven by `fili-recorder ctl --pid PID action NAME`.
 

@@ -142,6 +142,8 @@ pub mod qobject {
         // "opus", "mp3" or "wav": the format the next recording is saved in
         #[qproperty(QString, format, READ, NOTIFY = changed)]
         #[qproperty(QString, dir, READ, NOTIFY = changed)]
+        // "none", "screen" or "area": whether the next recording films the screen
+        #[qproperty(QString, screen, READ, NOTIFY = changed)]
         // Result of the last action: where the file went, or the error
         #[qproperty(QString, message, READ, NOTIFY = changed)]
         #[qproperty(bool, failed, READ, NOTIFY = changed)]
@@ -217,6 +219,18 @@ use crate::{codec, i18n, library, player::Player, recorder, theme, window};
 
 fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
+}
+
+fn open_in_system(path: &std::path::Path) {
+    let child = std::process::Command::new("xdg-open")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut child) = child {
+        std::thread::spawn(move || child.wait());
+    }
 }
 
 fn state_dir() -> PathBuf {
@@ -517,6 +531,7 @@ pub struct CassetteRust {
     mix: bool,
     format: QString,
     dir: QString,
+    screen: QString,
     message: QString,
     failed: bool,
     entries: Vec<library::Entry>,
@@ -544,6 +559,7 @@ impl Default for CassetteRust {
             mix: true,
             format: QString::from("opus"),
             dir: QString::default(),
+            screen: QString::from("none"),
             message: QString::default(),
             failed: false,
             entries: Vec::new(),
@@ -576,6 +592,7 @@ impl qobject::Cassette {
         let (input, output) =
             session.as_ref().map_or((set.input.clone(), set.output.clone()), |s| (s.input.clone(), s.output.clone()));
         let dir = set.dir.display().to_string();
+        let screen = session.as_ref().map_or(set.screen.clone(), |s| if s.screen.is_empty() { "none".into() } else { s.screen.clone() });
         let format =
             session.as_ref().filter(|s| !s.format.is_empty()).map_or(set.format.name().to_string(), |s| s.format.clone());
         let same = self.recording == recording
@@ -585,6 +602,7 @@ impl qobject::Cassette {
             && self.output.to_string() == output
             && self.mix == set.mix
             && self.format.to_string() == format
+            && self.screen.to_string() == screen
             && self.dir.to_string() == dir;
         if !same {
             let mut me = self.as_mut().rust_mut();
@@ -596,13 +614,14 @@ impl qobject::Cassette {
             me.mix = set.mix;
             me.format = QString::from(&format);
             me.dir = QString::from(&dir);
+            me.screen = QString::from(&screen);
         }
         !same
     }
 
     fn read_folder(mut self: Pin<&mut Self>) -> bool {
         let dir = PathBuf::from(self.dir.to_string());
-        let entries = library::list(&dir);
+        let entries = library::list_all(&dir, &recorder::load_settings().video_dir);
         if entries == self.entries {
             return false;
         }
@@ -662,6 +681,12 @@ impl qobject::Cassette {
 
     pub fn play(mut self: Pin<&mut Self>, path: &QString) {
         let path = PathBuf::from(path.to_string());
+        // A screen recording is watched in the video player of the system
+        if path.extension().is_some_and(|e| e == "mp4") {
+            self.as_mut().stop_play();
+            open_in_system(&path);
+            return;
+        }
         let serial = self.play_serial + 1;
         self.as_mut().rust_mut().play_serial = serial;
         if codec::Format::from_path(&path) == Some(codec::Format::Wav) {
@@ -721,8 +746,11 @@ impl qobject::Cassette {
     }
 
     pub fn next(mut self: Pin<&mut Self>) {
-        let target =
-            self.index_of(&self.current.to_string()).and_then(|i| self.entries.get(i + 1)).map(|e| e.path.display().to_string());
+        // Screen recordings are not part of the playlist
+        let target = self
+            .index_of(&self.current.to_string())
+            .and_then(|i| self.entries[i + 1..].iter().find(|e| e.format != "mp4"))
+            .map(|e| e.path.display().to_string());
         match target {
             Some(p) => self.as_mut().play(&QString::from(&p)),
             None => self.as_mut().stop_play(),
@@ -737,8 +765,7 @@ impl qobject::Cassette {
         }
         let target = self
             .index_of(&self.current.to_string())
-            .filter(|i| *i > 0)
-            .and_then(|i| self.entries.get(i - 1))
+            .and_then(|i| self.entries[..i].iter().rev().find(|e| e.format != "mp4"))
             .map(|e| e.path.display().to_string());
         match target {
             Some(p) => self.as_mut().play(&QString::from(&p)),
@@ -817,6 +844,7 @@ impl qobject::Cassette {
                 "output" => me.output = QString::from(&value),
                 "mode" => me.mix = value != "separate",
                 "format" => me.format = QString::from(&value),
+                "screen" => me.screen = QString::from(&value),
                 _ => {}
             }
             self.as_mut().changed();
@@ -872,12 +900,7 @@ impl qobject::Cassette {
     pub fn reveal(&self, path: &QString) {
         // Casier opens the folder of the recording
         let dir = std::path::Path::new(&path.to_string()).parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let _ = std::process::Command::new("xdg-open")
-            .arg(dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        open_in_system(&dir);
     }
 
     pub fn clear_message(mut self: Pin<&mut Self>) {

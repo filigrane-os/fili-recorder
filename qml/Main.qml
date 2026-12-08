@@ -31,7 +31,7 @@ ApplicationWindow {
         play: "", pause: "", stop: String.fromCodePoint(0xf2f15), prev: String.fromCodePoint(0xf2f11),
         next: String.fromCodePoint(0xf2f12), back: String.fromCodePoint(0xf2f13), fwd: String.fromCodePoint(0xf2f14),
         folder: String.fromCodePoint(0xf2f16), mix: String.fromCodePoint(0xf2f17), mic: "", out: "",
-        trash: "", rec: "", cassette: String.fromCodePoint(0xf2f10), search: ""
+        trash: "", rec: "", cassette: String.fromCodePoint(0xf2f10), screen: "\uf108", search: ""
     })
 
     // ---- State -------------------------------------------------------------------------------------------------
@@ -73,6 +73,12 @@ ApplicationWindow {
     property var sources: ({ inputs: [], outputs: [], default_input: "", default_output: "" })
 
     readonly property var all: JSON.parse(cas.recordings)
+    readonly property bool filmed: cas.screen !== "none"
+    readonly property bool nothingChosen: !filmed && cas.input === "none" && cas.output === "none"
+    readonly property var screens: [
+        { label: Fili.tr("None"), value: "none" }, { label: Fili.tr("Whole screen"), value: "screen" },
+        { label: Fili.tr("Area to select"), value: "area" }
+    ]
     readonly property var formats: [
         { label: Fili.tr("Opus · small, best for voice"), value: "opus", hint: Fili.tr("About 29 MB per hour") },
         { label: Fili.tr("MP3 · plays everywhere"), value: "mp3", hint: Fili.tr("About 43 MB per hour") },
@@ -118,10 +124,10 @@ ApplicationWindow {
     readonly property string sectionTitle: kind !== "" ? kindLabel(kind) : ({ all: Fili.tr("All recordings"), today: Fili.tr("Today"), week: Fili.tr("Last 7 days"), older: Fili.tr("Older") })[section]
 
     function kindLabel(k) {
-        return k === "mix" ? Fili.tr("Both sides") : k === "input" ? Fili.tr("Microphone") : Fili.tr("Speakers");
+        return k === "screen" ? Fili.tr("Screen") : k === "mix" ? Fili.tr("Both sides") : k === "input" ? Fili.tr("Microphone") : Fili.tr("Speakers");
     }
     function kindGlyph(k) {
-        return k === "input" ? g.mic : k === "output" ? g.out : g.mix;
+        return k === "screen" ? g.screen : k === "input" ? g.mic : k === "output" ? g.out : g.mix;
     }
     function clock(s) {
         s = Math.max(0, Math.floor(s));
@@ -250,7 +256,7 @@ ApplicationWindow {
         return {
             mode: mode, section: section, kind: kind, count: cas.count, selected: selectedItem ? selectedItem.path : "",
             playing: cas.playing, paused: cas.paused, current: cas.current, position: cas.position, duration: cas.duration,
-            recording: cas.recording, saving: cas.saving, input: cas.input, output: cas.output, mix: cas.mix, folder: cas.dir
+            recording: cas.recording, saving: cas.saving, input: cas.input, output: cas.output, screen: cas.screen, mix: cas.mix, folder: cas.dir
         };
     }
     Connections {
@@ -426,7 +432,8 @@ ApplicationWindow {
                 { section: "week", kind: "", label: Fili.tr("Last 7 days"), short: Fili.tr("7 days") }, { section: "older", kind: "", label: Fili.tr("Older"), short: "" }] },
             { title: Fili.tr("Kind"), rows: [
                 { section: "all", kind: "mix", label: Fili.tr("Both sides"), short: "" }, { section: "all", kind: "input", label: Fili.tr("Microphone"), short: Fili.tr("Mic") },
-                { section: "all", kind: "output", label: Fili.tr("Speakers"), short: "" }] }
+                { section: "all", kind: "output", label: Fili.tr("Speakers"), short: "" },
+                { section: "all", kind: "screen", label: Fili.tr("Screen"), short: "" }] }
         ]
         Repeater {
             model: side.groups
@@ -840,13 +847,29 @@ ApplicationWindow {
             }
             Text {
                 width: parent.width
-                text: Fili.tr("Both are optional. A call or a meeting: the microphone is you, the output is the voices of the others.")
+                text: Fili.tr("Everything is optional. A call or a meeting: the microphone is you, the output is the voices of the others.")
                 wrapMode: Text.Wrap
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.size
                 color: FiliTheme.textSecondary
             }
             Item { width: 1; height: FiliTheme.space2 }
+            Text {
+                text: Fili.tr("Screen")
+                font.family: FiliTheme.font
+                font.pixelSize: FiliTheme.sizeSmall
+                font.weight: FiliTheme.weightAccent
+                color: FiliTheme.muted
+            }
+            FiliSelect {
+                width: parent.width
+                enabledState: !cas.recording
+                model: win.screens
+                current: cas.screen
+                placeholder: cas.screen
+                onPicked: v => cas.setChoice("screen", v)
+            }
+            Item { width: 1; height: FiliTheme.space1 }
             Text {
                 text: Fili.tr("Input")
                 font.family: FiliTheme.font
@@ -880,6 +903,7 @@ ApplicationWindow {
             }
             Item { width: 1; height: FiliTheme.space1 }
             Text {
+                visible: !win.filmed
                 text: Fili.tr("Format")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
@@ -887,6 +911,7 @@ ApplicationWindow {
                 color: FiliTheme.muted
             }
             FiliSelect {
+                visible: !win.filmed
                 width: parent.width
                 enabledState: !cas.recording
                 model: win.formats
@@ -895,6 +920,7 @@ ApplicationWindow {
                 onPicked: v => cas.setChoice("format", v)
             }
             Text {
+                visible: !win.filmed
                 text: (win.formats.find(f => f.value === cas.format) ?? { hint: "" }).hint
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
@@ -902,6 +928,7 @@ ApplicationWindow {
             }
             Item { width: 1; height: FiliTheme.space1 }
             Text {
+                visible: !win.filmed
                 text: Fili.tr("Files")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
@@ -909,6 +936,7 @@ ApplicationWindow {
                 color: FiliTheme.muted
             }
             Row {
+                visible: !win.filmed
                 spacing: FiliTheme.space2
                 Repeater {
                     model: [{ mix: true, label: Fili.tr("One mixed file") }, { mix: false, label: Fili.tr("One file per source") }]
@@ -947,7 +975,7 @@ ApplicationWindow {
             // Record / stop: the one prominent action of the view
             Rectangle {
                 id: recButton
-                readonly property bool usable: !cas.saving && (cas.recording || cas.input !== "none" || cas.output !== "none")
+                readonly property bool usable: !cas.saving && (cas.recording || !win.nothingChosen)
                 width: parent.width
                 height: 44
                 radius: FiliTheme.radiusControl
@@ -984,9 +1012,9 @@ ApplicationWindow {
                 Accessible.name: cas.recording ? Fili.tr("Stop recording") : Fili.tr("Start recording")
             }
             Text {
-                visible: cas.input === "none" && cas.output === "none" && !cas.recording
+                visible: win.nothingChosen && !cas.recording
                 width: parent.width
-                text: Fili.tr("Choose an input or an output")
+                text: Fili.tr("Choose the screen, an input or an output")
                 font.family: FiliTheme.font
                 font.pixelSize: FiliTheme.sizeSmall
                 color: FiliTheme.muted

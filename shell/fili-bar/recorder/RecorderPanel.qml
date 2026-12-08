@@ -13,10 +13,10 @@ ColumnLayout {
     id: view
     spacing: FiliTheme.space1
     readonly property string cmd: FiliTheme.tool("fili-recorder")
-    property var info: ({ recording: false, saving: false, start: 0, input: "default", output: "default", dir: "" })
+    property var info: ({ recording: false, saving: false, start: 0, input: "default", output: "default", screen: "none", dir: "" })
     readonly property bool rec: info.recording === true
     readonly property bool saving: info.saving === true
-    readonly property bool nothing: info.input === "none" && info.output === "none"
+    readonly property bool nothing: (info.screen ?? "none") === "none" && info.input === "none" && info.output === "none"
     // Result of the last action, shown under the button: an error (failed) or where the file went
     property string message: ""
     property bool failed: false
@@ -47,6 +47,12 @@ ColumnLayout {
             return;
         message = "";
         failed = false;
+        // An area is drawn on the screen: the panel must be out of the way
+        if (!rec && info.screen === "area") {
+            FiliPanel.close();
+            FiliTheme.run(cmd + " toggle");
+            return;
+        }
         action.command = [cmd, "toggle"];
         action.running = true;
     }
@@ -128,12 +134,24 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: FiliTheme.space2
         Layout.rightMargin: FiliTheme.space2
-        text: view.message || (!view.rec && view.nothing ? FiliI18n.tr("Choose an input or an output") : "")
+        text: view.message || (!view.rec && view.nothing ? FiliI18n.tr("Choose the screen, an input or an output") : "")
         wrapMode: Text.Wrap
         color: view.failed ? FiliTheme.cendre : FiliTheme.ardoise
         font { family: FiliTheme.font; pixelSize: FiliTheme.sizeSmall }
     }
 
+    PanelSection { text: FiliI18n.tr("SCREEN") }
+    PanelSelect {
+        objectName: "screen"
+        Layout.fillWidth: true
+        enabled: !view.rec
+        opacity: enabled ? 1 : 0.5
+        model: [{ label: FiliI18n.tr("None"), value: "none" }, { label: FiliI18n.tr("Whole screen"), value: "screen" },
+                { label: FiliI18n.tr("Area to select"), value: "area" }]
+        current: view.info.screen ?? "none"
+        placeholder: view.info.screen ?? "none"
+        onPicked: v => view.choose("screen", v)
+    }
     PanelSection { text: FiliI18n.tr("INPUT") }
     PanelSelect {
         objectName: "input"

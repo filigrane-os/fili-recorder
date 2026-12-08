@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0
+
+- Screen recording: the whole screen or an area drawn with the mouse, with the microphone and the output mixed in, saved as
+  an MP4 file in `~/Videos/Recordings` (option `video_dir`). Needs `wf-recorder`, `slurp` and `ffmpeg`.
+
 ## 0.9.0
 
 - Share…: send a recording to an application (Facteur, Conversations), by Bluetooth or LocalSend.

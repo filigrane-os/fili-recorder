@@ -9,11 +9,15 @@
 //   fili-recorder set mode mix|separate                  one mixed file, or one file per source
 //   fili-recorder folder                                 opens the recordings folder (created if it is missing)
 //
+// With the screen (`--screen screen|area`, or `set screen`), the image is captured too and the result is one MP4 file with
+// the sound mixed in, in the videos folder (see screen.rs).
+//
 // Each source is recorded to its own hidden `.part` file; `stop` finalizes them into the recordings folder, mixed in
 // one WAV file (default) or as one file per source (`mode = "separate"`). Nothing stays resident: `start` leaves the
 // two pw-record processes running on their own and `stop` ends them. Options: ~/.config/filigrane/fili-recorder.toml;
 // choices of use: ~/.local/state/filigrane/fili-recorder.toml (see dotfiles/config/filigrane/fili-recorder.toml).
 use crate::codec::{self, Format};
+use crate::screen;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -100,6 +104,10 @@ pub struct Settings {
     pub input: String,
     pub output: String,
     pub format: Format,
+    /// "none" (sound only), "screen" or "area".
+    pub screen: String,
+    /// Where the screen recordings go.
+    pub video_dir: PathBuf,
 }
 
 pub fn load_settings() -> Settings {
@@ -113,6 +121,8 @@ pub fn load_settings() -> Settings {
         input: choice("input"),
         output: choice("output"),
         format: Format::parse(state.get("format").or(conf.get("format")).map(String::as_str).unwrap_or("opus")),
+        screen: state.get("screen").filter(|v| *v == "screen" || *v == "area").cloned().unwrap_or_else(|| "none".to_string()),
+        video_dir: conf.get("video_dir").filter(|d| !d.is_empty()).map(|d| expand(d)).unwrap_or_else(|| home().join("Videos/Recordings")),
     }
 }
 
@@ -145,6 +155,9 @@ pub struct Session {
     pub format: String,
     pub input_pid: u32,
     pub output_pid: u32,
+    /// "screen" or "area" when the image is recorded too, empty otherwise.
+    pub screen: String,
+    pub video_pid: u32,
 }
 
 impl Session {
@@ -157,9 +170,17 @@ impl Session {
             None => self.dir.join(format!("{}.wav", self.name)),
         }
     }
+    /// The image, while it is captured.
+    fn video_part(&self) -> PathBuf {
+        self.dir.join(format!(".{}.video.mkv", self.name))
+    }
+    /// The mixed sound of a screen recording, before it joins the image.
+    fn sound_part(&self) -> PathBuf {
+        self.dir.join(format!(".{}.sound.wav.part", self.name))
+    }
     fn render(&self) -> String {
         format!(
-            "start={}\nmix={}\nsaving={}\ndir={}\nname={}\ninput={}\noutput={}\nformat={}\ninput_pid={}\noutput_pid={}\n",
+            "start={}\nmix={}\nsaving={}\ndir={}\nname={}\ninput={}\noutput={}\nformat={}\ninput_pid={}\noutput_pid={}\nscreen={}\nvideo_pid={}\n",
             self.start,
             self.mix as u8,
             self.saving as u8,
@@ -169,7 +190,9 @@ impl Session {
             self.output,
             self.format,
             self.input_pid,
-            self.output_pid
+            self.output_pid,
+            self.screen,
+            self.video_pid
         )
     }
     fn parse(text: &str) -> Session {
@@ -187,6 +210,8 @@ impl Session {
                 "format" => s.format = v.to_string(),
                 "input_pid" => s.input_pid = v.parse().unwrap_or(0),
                 "output_pid" => s.output_pid = v.parse().unwrap_or(0),
+                "screen" => s.screen = v.to_string(),
+                "video_pid" => s.video_pid = v.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -436,21 +461,24 @@ fn kill(pid: u32, signal: &str) {
 
 /// Whether the pid is still a capture of ours: after a crash or a reboot the number may belong to anything.
 fn is_capture(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "pw-record")
+    fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| matches!(c.trim(), "pw-record" | "wf-recorder"))
 }
 
-fn stop_process(pid: u32) {
-    if !alive(pid) || !is_capture(pid) {
-        return;
+/// Ends the captures, all told at once: the image and the sound must end together (see screen::mux).
+fn stop_processes(pids: &[u32]) {
+    let running: Vec<u32> = pids.iter().copied().filter(|p| alive(*p) && is_capture(*p)).collect();
+    for pid in &running {
+        kill(*pid, "INT");
     }
-    kill(pid, "INT");
     for _ in 0..50 {
-        if !alive(pid) {
+        if !running.iter().any(|p| alive(*p)) {
             return;
         }
         sleep(Duration::from_millis(100));
     }
-    kill(pid, "KILL");
+    for pid in running.into_iter().filter(|p| alive(*p)) {
+        kill(pid, "KILL");
+    }
 }
 
 pub fn cmd_start(args: &[String]) -> Result<(), String> {
@@ -464,11 +492,27 @@ pub fn cmd_start(args: &[String]) -> Result<(), String> {
             "--input" => set.input = it.next().ok_or("--input needs a value")?.clone(),
             "--output" => set.output = it.next().ok_or("--output needs a value")?.clone(),
             "--format" => set.format = Format::parse(it.next().ok_or("--format needs a value")?),
+            "--screen" => {
+                set.screen = it.next().filter(|v| matches!(v.as_str(), "none" | "screen" | "area")).ok_or("--screen needs none, screen or area")?.clone();
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }
-    if set.input == "none" && set.output == "none" {
-        return Err("nothing to record: choose an input or an output".into());
+    let filmed = set.screen != "none";
+    if !filmed && set.input == "none" && set.output == "none" {
+        return Err("nothing to record: choose the screen, an input or an output".into());
+    }
+    // The area is drawn before anything starts: giving up records nothing
+    let target = if filmed {
+        match screen::target(&set.screen)? {
+            Some(t) => Some(t),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
+    if filmed {
+        set.dir = set.video_dir.clone();
     }
     fs::create_dir_all(&set.dir).map_err(|e| format!("{}: {e}", set.dir.display()))?;
     let stamp = Command::new("date").arg("+%Y-%m-%d %H.%M.%S").output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
@@ -476,7 +520,8 @@ pub fn cmd_start(args: &[String]) -> Result<(), String> {
         start: now(),
         mix: set.mix,
         dir: set.dir,
-        name: format!("Recording {}", stamp.unwrap_or_else(|| now().to_string()).trim()),
+        name: format!("{} {}", if filmed { "Screen" } else { "Recording" }, stamp.unwrap_or_else(|| now().to_string()).trim()),
+        screen: if filmed { set.screen } else { String::new() },
         input: set.input,
         output: set.output,
         format: set.format.name().to_string(),
@@ -489,7 +534,7 @@ pub fn cmd_start(args: &[String]) -> Result<(), String> {
         match spawn_capture(true, &s.output, &s.part("output")) {
             Ok(pid) => s.output_pid = pid,
             Err(e) => {
-                stop_process(s.input_pid);
+                stop_processes(&[s.input_pid]);
                 return Err(e);
             }
         }
@@ -502,11 +547,26 @@ pub fn cmd_start(args: &[String]) -> Result<(), String> {
         .map(|(n, _)| *n)
         .collect();
     if !dead.is_empty() {
-        stop_process(s.input_pid);
-        stop_process(s.output_pid);
+        stop_processes(&[s.input_pid, s.output_pid]);
         let _ = fs::remove_file(s.part("input"));
         let _ = fs::remove_file(s.part("output"));
         return Err(format!("the {} could not be recorded (unplugged or unknown source?)", dead.join(" and the ")));
+    }
+    if let Some(target) = target {
+        let log = session_file().with_extension("video.log");
+        match screen::spawn(&target, &s.video_part(), &log) {
+            Ok(child) => {
+                s.video_pid = child.id();
+                CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).push(child.id());
+            }
+            Err(e) => {
+                stop_processes(&[s.input_pid, s.output_pid]);
+                for p in [s.part("input"), s.part("output"), s.video_part()] {
+                    let _ = fs::remove_file(p);
+                }
+                return Err(e);
+            }
+        }
     }
     fs::write(session_file(), s.render()).map_err(|e| e.to_string())?;
     refresh_bar();
@@ -521,8 +581,7 @@ pub fn cmd_stop() -> Result<(), String> {
     s.saving = true;
     let _ = fs::write(session_file(), s.render());
     refresh_bar();
-    stop_process(s.input_pid);
-    stop_process(s.output_pid);
+    stop_processes(&[s.video_pid, s.input_pid, s.output_pid]);
     let result = finalize(&s);
     let _ = fs::remove_file(session_file());
     refresh_bar();
@@ -533,6 +592,11 @@ pub fn cmd_stop() -> Result<(), String> {
             }
             let name = files.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             match warning {
+                // The screen recording could not be put together: what was captured is kept, say how
+                Some(w) if !s.screen.is_empty() => {
+                    eprintln!("fili-recorder: {w}");
+                    notify("Screen recording incomplete", &w);
+                }
                 // The recording is safe as a WAV file: say why it was not compressed
                 Some(w) => {
                     eprintln!("fili-recorder: kept as WAV: {w}");
@@ -562,6 +626,9 @@ fn atomic(out: &Path, write: impl FnOnce(&Path) -> Result<(), String>) -> Result
 
 /// Turns the parts into the final files; the parts are removed only once their content is safe.
 fn finalize(s: &Session) -> Result<(Vec<PathBuf>, Option<String>), String> {
+    if !s.screen.is_empty() {
+        return finalize_screen(s);
+    }
     let (pi, po) = (s.part("input"), s.part("output"));
     let have = |p: &Path| wav_data(p).map(|(_, n)| n > 0).unwrap_or(false);
     let (hi, ho) = (have(&pi), have(&po));
@@ -625,6 +692,48 @@ fn finalize(s: &Session) -> Result<(Vec<PathBuf>, Option<String>), String> {
     Ok(compress(files, s))
 }
 
+/// One MP4 file: the captured image with the two sounds mixed. The parts are removed only once their content is safe.
+fn finalize_screen(s: &Session) -> Result<(Vec<PathBuf>, Option<String>), String> {
+    let (pi, po, video, sound) = (s.part("input"), s.part("output"), s.video_part(), s.sound_part());
+    let out = s.dir.join(format!("{}.mp4", s.name));
+    let clean = |paths: &[&PathBuf]| {
+        for p in paths {
+            let _ = fs::remove_file(p);
+        }
+    };
+    // A stop that died after writing the result
+    if out.is_file() {
+        clean(&[&pi, &po, &video, &sound]);
+        return Ok((vec![out], None));
+    }
+    let have = |p: &Path| wav_data(p).map(|(_, n)| n > 0).unwrap_or(false);
+    match (have(&pi), have(&po)) {
+        (true, true) => atomic(&sound, |t| mix(&pi, &po, t))?,
+        (true, false) => atomic(&sound, |t| finish_one(&pi, t, START_SKIP))?,
+        (false, true) => atomic(&sound, |t| finish_one(&po, t, START_SKIP))?,
+        (false, false) => {}
+    }
+    let heard = have(&sound).then_some(sound.as_path());
+    let filmed = video.metadata().is_ok_and(|m| m.len() > 0);
+    let made = if filmed { screen::mux(&video, heard, &out) } else { Err("no image was recorded".to_string()) };
+    let Err(why) = made else {
+        clean(&[&pi, &po, &video, &sound]);
+        return Ok((vec![out], None));
+    };
+    let mut kept = Vec::new();
+    for (part, to) in [(&video, s.dir.join(format!("{}.mkv", s.name))), (&sound, s.final_path(None))] {
+        if part.metadata().is_ok_and(|m| m.len() > 0) && fs::rename(part, &to).is_ok() {
+            kept.push(to);
+        }
+    }
+    if kept.is_empty() {
+        return Err(why);
+    }
+    clean(&[&pi, &po]);
+    let names: Vec<String> = kept.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+    Ok((kept, Some(format!("{why}; kept as {}", names.join(" and ")))))
+}
+
 /// The WAV files are the safe result; compressing them is the last step, and a failure keeps them.
 fn compress(files: Vec<PathBuf>, s: &Session) -> (Vec<PathBuf>, Option<String>) {
     let format = if s.format.is_empty() { Format::Wav } else { Format::parse(&s.format) };
@@ -666,8 +775,11 @@ fn cmd_set(args: &[String]) -> Result<(), String> {
         [key, value] if key == "format" && matches!(value.as_str(), "opus" | "mp3" | "wav") => {
             save_choice(key, value).map_err(|e| e.to_string())
         }
+        [key, value] if key == "screen" && matches!(value.as_str(), "none" | "screen" | "area") => {
+            save_choice(key, value).map_err(|e| e.to_string())
+        }
         _ => {
-            Err("usage: fili-recorder set input|output NAME|default|none | set mode mix|separate | set format opus|mp3|wav"
+            Err("usage: fili-recorder set input|output NAME|default|none | set mode mix|separate | set format opus|mp3|wav | set screen none|screen|area"
                 .into())
         }
     }
@@ -693,17 +805,23 @@ fn status_json() -> String {
     let s = load_session();
     let (rec, saving) = (s.is_some(), s.as_ref().is_some_and(|s| s.saving));
     let d = s.unwrap_or_default();
+    let filmed = match (rec, d.screen.is_empty()) {
+        (false, _) => set.screen.as_str(),
+        (true, true) => "none",
+        (true, false) => d.screen.as_str(),
+    };
     let mix = if rec { d.mix } else { set.mix };
     // What the next (or this) recording uses
     let (input, output) = if rec { (d.input.clone(), d.output.clone()) } else { (set.input.clone(), set.output.clone()) };
     format!(
-        "{{\"recording\":{rec},\"saving\":{saving},\"start\":{},\"input\":{},\"output\":{},\"dir\":{},\"mode\":{},\"format\":{}}}",
+        "{{\"recording\":{rec},\"saving\":{saving},\"start\":{},\"input\":{},\"output\":{},\"dir\":{},\"mode\":{},\"format\":{},\"screen\":{}}}",
         d.start,
         json_str(&input),
         json_str(&output),
         json_str(&if rec { d.dir.clone() } else { set.dir.clone() }.display().to_string()),
         json_str(if mix { "mix" } else { "separate" }),
-        json_str(if rec && !d.format.is_empty() { &d.format } else { set.format.name() })
+        json_str(if rec && !d.format.is_empty() { &d.format } else { set.format.name() }),
+        json_str(filmed)
     )
 }
 
@@ -731,7 +849,7 @@ fn cmd_status(args: &[String]) -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "usage: fili-recorder start [--input NAME|default|none] [--output NAME|default|none]\n       fili-recorder stop | toggle\n       fili-recorder status [--json|--bar]\n       fili-recorder set input|output NAME|default|none\n       fili-recorder folder".into()
+    "usage: fili-recorder start [--screen none|screen|area] [--input NAME|default|none] [--output NAME|default|none]\n       fili-recorder stop | toggle\n       fili-recorder status [--json|--bar]\n       fili-recorder set input|output NAME|default|none | set screen none|screen|area\n       fili-recorder folder".into()
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -812,6 +930,8 @@ mod tests {
             format: "opus".into(),
             input_pid: 7,
             output_pid: 9,
+            screen: "area".into(),
+            video_pid: 11,
         };
         assert_eq!(Session::parse(&s.render()), s);
         assert_eq!(s.part("input"), PathBuf::from("/tmp/r/.Recording a b (input).wav.part"));
