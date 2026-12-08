@@ -1,5 +1,7 @@
 # Cassette (fili-recorder)
 
+<p align="center"><img src="docs/screenshot.png" alt="Cassette: the list of recordings" width="820"></p>
+
 The sound and screen recorder and player of Filigrane: a Qt Quick window (Rust, cxx-qt) like Casier. It records an input (microphone)
 and an output (what the speakers play), each one optional, so a call or a meeting is recorded whole, and plays the
 recordings back. It only listens, the sound itself is never touched.
