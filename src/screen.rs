@@ -158,11 +158,16 @@ fn duration_of(path: &Path) -> Option<f64> {
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
+/// Tags of the copied H.264 stream: limited range (what the encoders write), BT.601 colours.
+const RANGE_FIX: &str = "h264_metadata=video_full_range_flag=0:matrix_coefficients=6:colour_primaries=1:transfer_characteristics=1";
+
 /// The arguments of ffmpeg. `ahead` is by how many seconds the sound is longer than the image: both captures end together,
 /// so a longer sound started earlier (its start is cut) and a shorter one started later (it is delayed).
 fn mux_arguments(video: &Path, sound: Option<&Path>, ahead: f64, format: &str, out: &Path) -> Vec<String> {
     let text = |p: &Path| p.display().to_string();
     let mut args: Vec<String> = ["-v", "error", "-nostdin", "-y", "-i"].map(String::from).to_vec();
+    // wf-recorder writes limited-range BT.601 video but tags it full range, so players do not expand it and blacks turn grey.
+    // WebM is re-encoded: a filter declares the true range of its input; mp4 and mkv are copied, so their tags are corrected.
     args.push(text(video));
     if let Some(sound) = sound {
         let option = if ahead >= 0.0 { "-ss" } else { "-itsoffset" };
@@ -171,10 +176,10 @@ fn mux_arguments(video: &Path, sound: Option<&Path>, ahead: f64, format: &str, o
         args.extend(["-map", "0:v:0", "-map", "1:a:0", "-c:a", codec, "-b:a", "128k"].map(String::from));
     }
     let image: &[&str] = match format {
-        "mkv" => &["-c:v", "copy", "-f", "matroska"],
+        "mkv" => &["-c:v", "copy", "-bsf:v", RANGE_FIX, "-f", "matroska"],
         // The video chip cannot write VP9: the fastest software setting
-        "webm" => &["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-crf", "34", "-b:v", "0", "-f", "webm"],
-        _ => &["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"],
+        "webm" => &["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-vf", "setparams=range=tv", "-crf", "34", "-b:v", "0", "-f", "webm"],
+        _ => &["-c:v", "copy", "-bsf:v", RANGE_FIX, "-movflags", "+faststart", "-f", "mp4"],
     };
     args.extend(image.iter().map(|a| a.to_string()));
     args.push(text(out));
@@ -308,6 +313,18 @@ mod tests {
         assert!(mux_arguments(v, Some(s), 0.8, "mp4", o).windows(2).any(|w| w == ["-ss", "0.800"]));
         assert!(mux_arguments(v, Some(s), -0.25, "mp4", o).windows(2).any(|w| w == ["-itsoffset", "0.250"]));
         assert!(!mux_arguments(v, None, 0.0, "mp4", o).contains(&"-map".to_string()));
+    }
+
+    #[test]
+    fn the_range_of_the_video_is_declared_limited() {
+        let (v, o) = (Path::new("/v.mkv"), Path::new("/o"));
+        for f in ["mp4", "mkv"] {
+            assert!(mux_arguments(v, None, 0.0, f, o).windows(2).any(|w| w == ["-bsf:v", RANGE_FIX]), "{f}");
+        }
+        let w = mux_arguments(v, None, 0.0, "webm", o);
+        let at = |x: &str| w.iter().position(|a| a == x).unwrap();
+        assert!(w.windows(2).any(|p| p == ["-vf", "setparams=range=tv"]));
+        assert!(at("-vf") > at("/v.mkv"), "an output option comes after its input");
     }
 
     #[test]
