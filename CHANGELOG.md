@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1
+
+- Screen recording: blacks are no longer grey. wf-recorder writes limited-range video but tags it full range, so players did
+  not expand it; the tags are now corrected when the image and the sound are joined (MP4 and MKV without re-encoding, WebM
+  by declaring the range of its input).
+
 ## 0.10.0
 
 - Screen recording: the whole screen, an area drawn with the mouse or one window picked with a click, with the microphone
