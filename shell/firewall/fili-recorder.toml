@@ -1,0 +1,3 @@
+allow = "none"
+why = "Records and plays sound and video on this computer only."
+why_fr = "N'enregistre et ne lit le son et la vidéo que sur cet ordinateur."

@@ -52,7 +52,7 @@ uninstall:
 	rm -f $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/fili-recorder.svg
 	rm -rf $(DESTDIR)$(DATADIR)/licenses/fili-recorder
 	rm -rf $(DESTDIR)$(DATADIR)/filigrane/shell/fili-bar/recorder
-	rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/ctl/fili-recorder.json $(DESTDIR)$(DATADIR)/filigrane/shell/appmenu/fili-recorder.json $(DESTDIR)$(DATADIR)/filigrane/shell/lia/fili-recorder.md
+	rm -f $(DESTDIR)$(DATADIR)/filigrane/shell/ctl/fili-recorder.json $(DESTDIR)$(DATADIR)/filigrane/shell/appmenu/fili-recorder.json $(DESTDIR)$(DATADIR)/filigrane/shell/lia/fili-recorder.md $(DESTDIR)$(DATADIR)/filigrane/shell/firewall/fili-recorder.toml
 
 # Development. `make dev` builds without link-time optimisation (target/fast); `make run` starts that build with the QML read from the source folders (this one and ../fili-ui),
 # so after a change of a .qml file just run it again, no build. `make run ARGS=...`.
