@@ -2,6 +2,7 @@
 #
 #   make                       build the release binary
 #   make test                  unit tests and the check of the bar menu
+#   make check                 clippy (pedantic, warnings are errors), then make test
 #   sudo make install          install under /usr/local (PREFIX=/usr for a system package)
 #   make install DESTDIR=pkg PREFIX=/usr      stage into a directory (packagers)
 #   make install-data PREFIX=~/.local         everything but the binary (launcher, icon, licences, what the shell reads)
@@ -21,7 +22,7 @@ TARGET_DIR ?= $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)
 QMAKE ?= $(firstword $(wildcard /usr/lib/qt6/bin/qmake6 /usr/lib64/qt6/bin/qmake6 /usr/lib/qt6/bin/qmake /usr/lib64/qt6/bin/qmake) $(shell command -v qmake6 qmake-qt6 2>/dev/null))
 export QMAKE
 
-.PHONY: all build dev run test install install-data uninstall
+.PHONY: all build dev run test check install install-data uninstall
 
 all: build
 
@@ -33,6 +34,10 @@ test:
 	python3 -I scripts/check-i18n.py
 	python3 -I scripts/check-shell-menu.py
 	python3 -I scripts/fili-api-lint --app .
+
+check:
+	$(CARGO) clippy --release --locked --all-targets -- -D warnings
+	$(MAKE) test
 
 install: build install-data
 	install -Dm755 $(TARGET_DIR)/release/fili-recorder $(DESTDIR)$(BINDIR)/fili-recorder

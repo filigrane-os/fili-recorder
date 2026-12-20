@@ -16,9 +16,13 @@
 // one WAV file (default) or as one file per source (`mode = "separate"`). Nothing stays resident: `start` leaves the
 // two pw-record processes running on their own and `stop` ends them. Options: ~/.config/filigrane/fili-recorder.toml;
 // choices of use: ~/.local/state/filigrane/fili-recorder.toml (see dotfiles/config/filigrane/fili-recorder.toml).
+// Audio arithmetic: frames, bytes and seconds stay far below 2^52 (an hour is 691 MB) and samples are clamped to the
+// i16 range before they are cast, on a 64-bit target only
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 use crate::codec::{self, Format};
 use crate::screen;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -38,18 +42,18 @@ fn home() -> PathBuf {
 }
 
 fn config_file() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
+    let base = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home().join(".config"), PathBuf::from);
     base.join("filigrane/fili-recorder.toml")
 }
 
 fn state_file() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state"));
+    let base = std::env::var_os("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from);
     base.join("filigrane/fili-recorder.toml")
 }
 
 /// The running recording: kept in the runtime folder, so a reboot forgets it.
 fn session_file() -> PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     base.join("fili-recorder.session")
 }
 
@@ -60,9 +64,9 @@ fn lock_file() -> PathBuf {
 }
 
 fn try_lock(path: &Path) -> Option<File> {
-    use std::os::fd::AsRawFd;
     let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
-    (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f)
+    // flock(LOCK_EX | LOCK_NB) on Linux
+    f.try_lock().is_ok().then_some(f)
 }
 
 /// Whether a stop is really running: the session says "saving" and its process still holds the lock.
@@ -117,12 +121,12 @@ pub fn load_settings() -> Settings {
     let state = read_kv(&state_file());
     let choice = |k: &str| state.get(k).filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| "default".to_string());
     Settings {
-        dir: conf.get("dir").filter(|d| !d.is_empty()).map(|d| expand(d)).unwrap_or_else(|| home().join("Music/Recordings")),
+        dir: conf.get("dir").filter(|d| !d.is_empty()).map_or_else(|| home().join("Music/Recordings"), |d| expand(d)),
         // The choice made in the window (state of use) takes precedence over the options file
-        mix: state.get("mode").or(conf.get("mode")).map(|m| m != "separate").unwrap_or(true),
+        mix: state.get("mode").or(conf.get("mode")).is_none_or(|m| m != "separate"),
         input: choice("input"),
         output: choice("output"),
-        format: Format::parse(state.get("format").or(conf.get("format")).map(String::as_str).unwrap_or("opus")),
+        format: Format::parse(state.get("format").or(conf.get("format")).map_or("opus", String::as_str)),
         screen: state.get("screen").filter(|v| screen::CHOICES.contains(&v.as_str())).cloned().unwrap_or_else(|| "none".to_string()),
         video_format: state
             .get("video_format")
@@ -130,7 +134,7 @@ pub fn load_settings() -> Settings {
             .filter(|v| screen::FORMATS.contains(&v.as_str()))
             .cloned()
             .unwrap_or_else(|| "mp4".to_string()),
-        video_dir: conf.get("video_dir").filter(|d| !d.is_empty()).map(|d| expand(d)).unwrap_or_else(|| home().join("Videos/Recordings")),
+        video_dir: conf.get("video_dir").filter(|d| !d.is_empty()).map_or_else(|| home().join("Videos/Recordings"), |d| expand(d)),
     }
 }
 
@@ -143,7 +147,10 @@ pub fn save_choice(key: &str, value: &str) -> std::io::Result<()> {
     }
     let mut keys: Vec<_> = kv.keys().cloned().collect();
     keys.sort();
-    let text: String = keys.iter().map(|k| format!("{k} = \"{}\"\n", kv[k])).collect();
+    let text = keys.iter().fold(String::new(), |mut text, k| {
+        let _ = writeln!(text, "{k} = \"{}\"", kv[k]);
+        text
+    });
     fs::write(path, text)
 }
 
@@ -192,8 +199,8 @@ impl Session {
         format!(
             "start={}\nmix={}\nsaving={}\ndir={}\nname={}\ninput={}\noutput={}\nformat={}\ninput_pid={}\noutput_pid={}\nscreen={}\nvideo_pid={}\nvideo_format={}\n",
             self.start,
-            self.mix as u8,
-            self.saving as u8,
+            u8::from(self.mix),
+            u8::from(self.saving),
             self.dir.display(),
             self.name,
             self.input,
@@ -237,12 +244,9 @@ static CHILDREN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 
 /// Waits (without blocking) for the captures that ended: no zombie is left behind. Called by the window while it runs.
 pub fn reap() {
-    let mut children = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
-    children.retain(|pid| {
-        let mut status = 0;
-        // 0: still running (kept); the pid: just reaped; -1: not ours (any more)
-        unsafe { libc::waitpid(*pid as i32, &mut status, libc::WNOHANG) == 0 }
-    });
+    let mut children = CHILDREN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Kept while running; dropped once reaped or not ours (any more)
+    children.retain(|&pid| crate::sys::child_running(pid));
 }
 
 /// Whether the process runs: a zombie (ended, not waited for) does not.
@@ -269,7 +273,7 @@ pub fn load_session() -> Option<Session> {
 }
 
 pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn refresh_bar() {
@@ -296,7 +300,7 @@ pub fn wav_data(path: &Path) -> Result<(u64, u64), String> {
     loop {
         let mut ch = [0u8; 8];
         f.read_exact(&mut ch).map_err(|_| format!("{}: no sample data", path.display()))?;
-        let size = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]) as u64;
+        let size = u64::from(u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]));
         pos += 8;
         if &ch[0..4] == b"data" {
             let bytes = len.saturating_sub(pos) / FRAME as u64 * FRAME as u64;
@@ -308,7 +312,7 @@ pub fn wav_data(path: &Path) -> Result<(u64, u64), String> {
 }
 
 pub fn wav_header(data_len: u64) -> Vec<u8> {
-    let data = data_len.min(u32::MAX as u64 - 36) as u32;
+    let data = data_len.min(u64::from(u32::MAX) - 36) as u32;
     let mut h = Vec::with_capacity(44);
     h.extend_from_slice(b"RIFF");
     h.extend_from_slice(&(36 + data).to_le_bytes());
@@ -364,13 +368,13 @@ fn typical_rms(path: &Path, skip: u64) -> Result<f64, String> {
         if n == 0 {
             break;
         }
-        let sum: f64 = buf[..n].as_chunks::<2>().0.iter().map(|c| (i16::from_le_bytes([c[0], c[1]]) as f64).powi(2)).sum();
+        let sum: f64 = buf[..n].as_chunks::<2>().0.iter().map(|c| f64::from(i16::from_le_bytes([c[0], c[1]])).powi(2)).sum();
         let rms = (sum / (n / 2) as f64).sqrt();
         if rms >= ACTIVE_RMS {
             levels.push(rms);
         }
     }
-    levels.sort_by(|a, b| a.total_cmp(b));
+    levels.sort_by(f64::total_cmp);
     Ok(levels.get(levels.len() / 2).copied().unwrap_or(0.0))
 }
 
@@ -404,6 +408,8 @@ fn mix(a: &Path, b: &Path, out: &Path) -> Result<(), String> {
 }
 
 /// Sums two parts sample by sample with their gains, the longer one goes on alone once the shorter one ends.
+// a, b: the two parts, as in `mix`
+#[allow(clippy::many_single_char_names)]
 fn mix_with(a: &Path, b: &Path, out: &Path, gain_a: f64, gain_b: f64, skip: u64) -> Result<(), String> {
     let (off_a, len_a) = wav_data(a)?;
     let (off_b, len_b) = wav_data(b)?;
@@ -427,8 +433,8 @@ fn mix_with(a: &Path, b: &Path, out: &Path, gain_a: f64, gain_b: f64, skip: u64)
         }
         let n = na.max(nb);
         for i in (0..n).step_by(2) {
-            let x = if i < na { i16::from_le_bytes([ba[i], ba[i + 1]]) as f64 * gain_a } else { 0.0 };
-            let y = if i < nb { i16::from_le_bytes([bb[i], bb[i + 1]]) as f64 * gain_b } else { 0.0 };
+            let x = if i < na { f64::from(i16::from_le_bytes([ba[i], ba[i + 1]])) * gain_a } else { 0.0 };
+            let y = if i < nb { f64::from(i16::from_le_bytes([bb[i], bb[i + 1]])) * gain_b } else { 0.0 };
             dst.write_all(&limit(x + y).to_le_bytes()).map_err(|e| e.to_string())?;
         }
     }
@@ -463,7 +469,7 @@ fn spawn_capture(output: bool, choice: &str, part: &Path) -> Result<u32, String>
     // Its own process group: a ^C or the end of the terminal that started it must not end the recording
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
     let child = cmd.spawn().map_err(|e| format!("pw-record: {e} (package pipewire)"))?;
-    CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).push(child.id());
+    CHILDREN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(child.id());
     Ok(child.id())
 }
 
@@ -478,7 +484,7 @@ fn is_capture(pid: u32) -> bool {
         || fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.split(|b| *b == 0).nth(1) == Some(b"capture-window"))
 }
 
-/// Ends the captures, all told at once: the image and the sound must end together (see screen::mux).
+/// Ends the captures, all told at once: the image and the sound must end together (see `screen::mux`).
 fn stop_processes(pids: &[u32]) {
     let running: Vec<u32> = pids.iter().copied().filter(|p| alive(*p) && is_capture(*p)).collect();
     for pid in &running {
@@ -503,14 +509,14 @@ pub fn cmd_start(args: &[String]) -> Result<(), String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--input" => set.input = it.next().ok_or("--input needs a value")?.clone(),
-            "--output" => set.output = it.next().ok_or("--output needs a value")?.clone(),
+            "--input" => set.input.clone_from(it.next().ok_or("--input needs a value")?),
+            "--output" => set.output.clone_from(it.next().ok_or("--output needs a value")?),
             "--format" => set.format = Format::parse(it.next().ok_or("--format needs a value")?),
             "--screen" => {
-                set.screen = it.next().filter(|v| screen::CHOICES.contains(&v.as_str())).ok_or("--screen needs none, screen, area or window")?.clone();
+                set.screen.clone_from(it.next().filter(|v| screen::CHOICES.contains(&v.as_str())).ok_or("--screen needs none, screen, area or window")?);
             }
             "--video-format" => {
-                set.video_format = it.next().filter(|v| screen::FORMATS.contains(&v.as_str())).ok_or("--video-format needs mp4, mkv or webm")?.clone();
+                set.video_format.clone_from(it.next().filter(|v| screen::FORMATS.contains(&v.as_str())).ok_or("--video-format needs mp4, mkv or webm")?);
             }
             other => return Err(format!("unknown option {other}")),
         }
@@ -529,7 +535,7 @@ pub fn cmd_start(args: &[String]) -> Result<(), String> {
         None
     };
     if filmed {
-        set.dir = set.video_dir.clone();
+        set.dir.clone_from(&set.video_dir);
     }
     fs::create_dir_all(&set.dir).map_err(|e| format!("{}: {e}", set.dir.display()))?;
     let stamp = Command::new("date").arg("+%Y-%m-%d %H.%M.%S").output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
@@ -575,7 +581,7 @@ pub fn cmd_start(args: &[String]) -> Result<(), String> {
         match screen::spawn(&target, &s.video_part(), &log) {
             Ok(child) => {
                 s.video_pid = child.id();
-                CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).push(child.id());
+                CHILDREN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(child.id());
             }
             Err(e) => {
                 stop_processes(&[s.input_pid, s.output_pid]);
@@ -648,7 +654,7 @@ fn finalize(s: &Session) -> Result<(Vec<PathBuf>, Option<String>), String> {
         return finalize_screen(s);
     }
     let (pi, po) = (s.part("input"), s.part("output"));
-    let have = |p: &Path| wav_data(p).map(|(_, n)| n > 0).unwrap_or(false);
+    let have = |p: &Path| wav_data(p).is_ok_and(|(_, n)| n > 0);
     let (hi, ho) = (have(&pi), have(&po));
     let mut files = Vec::new();
     // Leftovers of a stop that died while writing: complete files are renamed into place, never written in place
@@ -660,31 +666,26 @@ fn finalize(s: &Session) -> Result<(Vec<PathBuf>, Option<String>), String> {
     // A stop that died after writing the WAV file(s) (the parts may be half removed): only the compression is left
     let single = s.final_path(None);
     let (input, output) = (s.final_path(Some("input")), s.final_path(Some("output")));
-    let done: Vec<PathBuf> = if have(&single) {
-        vec![single.clone()]
-    } else if have(&input) && have(&output) {
-        vec![input.clone(), output.clone()]
-    } else {
-        Vec::new()
-    };
-    if !done.is_empty() {
+    let single_done = have(&single);
+    if single_done || (have(&input) && have(&output)) {
         let _ = fs::remove_file(&pi);
         let _ = fs::remove_file(&po);
+        let done = if single_done { vec![single] } else { vec![input, output] };
         return Ok(compress(done, s));
     }
     // Or even after the compression: the result is there already
     for format in [Format::Opus, Format::Mp3] {
         let exists = |p: &PathBuf| p.with_extension(format.name()).is_file();
         let ready: Vec<PathBuf> = if exists(&single) {
-            vec![single.clone()]
+            vec![single.with_extension(format.name())]
         } else if exists(&input) && exists(&output) {
-            vec![input.clone(), output.clone()]
+            vec![input.with_extension(format.name()), output.with_extension(format.name())]
         } else {
             continue;
         };
         let _ = fs::remove_file(&pi);
         let _ = fs::remove_file(&po);
-        return Ok((ready.iter().map(|p| p.with_extension(format.name())).collect(), None));
+        return Ok((ready, None));
     }
     if !hi && !ho {
         return Err("nothing was recorded".into());
@@ -725,7 +726,7 @@ fn finalize_screen(s: &Session) -> Result<(Vec<PathBuf>, Option<String>), String
         clean(&[&pi, &po, &video, &sound]);
         return Ok((vec![out], None));
     }
-    let have = |p: &Path| wav_data(p).map(|(_, n)| n > 0).unwrap_or(false);
+    let have = |p: &Path| wav_data(p).is_ok_and(|(_, n)| n > 0);
     match (have(&pi), have(&po)) {
         (true, true) => atomic(&sound, |t| mix(&pi, &po, t))?,
         (true, false) => atomic(&sound, |t| finish_one(&pi, t, START_SKIP))?,
@@ -814,7 +815,9 @@ pub fn json_str(s: &str) -> String {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
             '\n' => o.push_str("\\n"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            },
             c => o.push(c),
         }
     }
@@ -834,13 +837,13 @@ fn status_json() -> String {
     };
     let mix = if rec { d.mix } else { set.mix };
     // What the next (or this) recording uses
-    let (input, output) = if rec { (d.input.clone(), d.output.clone()) } else { (set.input.clone(), set.output.clone()) };
+    let (input, output) = if rec { (&d.input, &d.output) } else { (&set.input, &set.output) };
     format!(
         "{{\"recording\":{rec},\"saving\":{saving},\"start\":{},\"input\":{},\"output\":{},\"dir\":{},\"mode\":{},\"format\":{},\"screen\":{}}}",
         d.start,
-        json_str(&input),
-        json_str(&output),
-        json_str(&if rec { d.dir.clone() } else { set.dir.clone() }.display().to_string()),
+        json_str(input),
+        json_str(output),
+        json_str(&if rec { &d.dir } else { &set.dir }.display().to_string()),
         json_str(if mix { "mix" } else { "separate" }),
         json_str(if rec && !d.format.is_empty() { &d.format } else { set.format.name() }),
         json_str(filmed)
@@ -965,7 +968,7 @@ mod tests {
         let d = tmp("lock");
         let lock = d.join("l.lock");
         assert!(!saving_now(false, &lock));
-        assert!(saving_now(true, &lock) == false, "nobody holds the lock: a leftover");
+        assert!(!saving_now(true, &lock), "nobody holds the lock: a leftover");
         let held = try_lock(&lock).unwrap();
         assert!(try_lock(&lock).is_none(), "a second stop is refused");
         assert!(saving_now(true, &lock), "a stop is running");
@@ -1106,6 +1109,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::zombie_processes)] // the zombie is the subject of the test, `reap` waits for it
     fn a_zombie_is_not_alive_and_is_reaped() {
         let child = Command::new("true").spawn().unwrap();
         let pid = child.id();

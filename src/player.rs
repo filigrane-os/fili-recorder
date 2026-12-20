@@ -1,6 +1,9 @@
 // Playback of the recordings: the WAV files written by the recorder (16-bit stereo, 48 kHz) are read by a thread of this
 // process and fed to `pw-cat --playback` through a small pipe, so pause, seek and the position are exact and no other
 // player is needed. Nothing runs while nothing plays: the thread sleeps on a condition variable.
+// Audio arithmetic: frames, bytes and seconds stay far below 2^52 (an hour is 691 MB) and samples are clamped to the
+// i16 range before they are cast, on a 64-bit target only
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -57,8 +60,9 @@ impl Player {
     /// `sink`: the program that plays the raw samples read on its standard input (pw-cat in the application).
     pub fn new(sink: Vec<String>) -> Player {
         let shared = Arc::new(Shared { state: Mutex::new(State::default()), wake: Condvar::new() });
-        let thread_shared = shared.clone();
-        std::thread::spawn(move || worker(thread_shared, sink));
+        // The playback thread holds the state too: a second handle on the same Arc
+        let thread_shared = Arc::clone(&shared);
+        std::thread::spawn(move || worker(&thread_shared, &sink));
         Player { shared }
     }
 
@@ -79,14 +83,15 @@ impl Player {
             "application.name=Cassette",
             "-",
         ];
-        Player::new(args.iter().map(|s| s.to_string()).collect())
+        Player::new(args.iter().map(std::string::ToString::to_string).collect())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.shared.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Starts a file from the beginning (or from `at` seconds).
+    #[cfg(test)]
     pub fn play(&self, path: &Path, at: f64) -> Result<(), String> {
         self.play_with(path, path, at)
     }
@@ -171,9 +176,7 @@ impl Drop for Player {
 
 /// A pipe of one page: the sound that is already written when a pause or a seek comes is about 20 ms.
 fn shrink_pipe(sink: &std::process::ChildStdin) {
-    use std::os::fd::AsRawFd;
-    // F_SETPIPE_SZ
-    unsafe { libc::fcntl(sink.as_raw_fd(), 1031, 4096) };
+    crate::sys::set_pipe_size(sink, 4096);
 }
 
 fn spawn_sink(sink: &[String]) -> Option<std::process::Child> {
@@ -190,14 +193,14 @@ fn spawn_sink(sink: &[String]) -> Option<std::process::Child> {
     Some(child)
 }
 
-fn worker(shared: Arc<Shared>, sink: Vec<String>) {
+fn worker(shared: &Shared, sink: &[String]) {
     fn lock(s: &Shared) -> std::sync::MutexGuard<'_, State> {
-        s.state.lock().unwrap_or_else(|e| e.into_inner())
+        s.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     loop {
         // Wait for a file to play
         let (path, generation) = {
-            let mut s = lock(&shared);
+            let mut s = lock(shared);
             loop {
                 if s.quit {
                     return;
@@ -205,17 +208,17 @@ fn worker(shared: Arc<Shared>, sink: Vec<String>) {
                 if s.path.is_some() && !s.ended {
                     break;
                 }
-                s = shared.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+                s = shared.wake.wait(s).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
-            (s.read.clone().or_else(|| s.path.clone()).unwrap_or_default(), s.generation)
+            (s.read.as_ref().or(s.path.as_ref()).cloned().unwrap_or_default(), s.generation)
         };
         let Ok((offset, _)) = wav_data(&path) else {
-            let mut s = lock(&shared);
+            let mut s = lock(shared);
             s.path = None;
             continue;
         };
-        let (Ok(mut file), Some(mut child)) = (File::open(&path), spawn_sink(&sink)) else {
-            let mut s = lock(&shared);
+        let (Ok(mut file), Some(mut child)) = (File::open(&path), spawn_sink(sink)) else {
+            let mut s = lock(shared);
             s.path = None;
             continue;
         };
@@ -225,13 +228,13 @@ fn worker(shared: Arc<Shared>, sink: Vec<String>) {
         // Feed until the file ends, a new file is asked for, or the sink goes away
         loop {
             let (frame, total) = {
-                let mut s = lock(&shared);
+                let mut s = lock(shared);
                 loop {
                     if s.quit || s.generation != generation {
                         break;
                     }
                     if s.paused {
-                        s = shared.wake.wait_timeout(s, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()).0;
+                        s = shared.wake.wait_timeout(s, Duration::from_millis(500)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
                         continue;
                     }
                     break;
@@ -245,7 +248,7 @@ fn worker(shared: Arc<Shared>, sink: Vec<String>) {
                 (s.pos, s.total)
             };
             if frame >= total {
-                let mut s = lock(&shared);
+                let mut s = lock(shared);
                 if s.generation == generation {
                     s.ended = true;
                 }
@@ -257,7 +260,7 @@ fn worker(shared: Arc<Shared>, sink: Vec<String>) {
             let want = ((total - frame).min(CHUNK_FRAMES) * FRAME) as usize;
             let Ok(n) = file.read(&mut buf[..want]) else { break };
             if n == 0 {
-                let mut s = lock(&shared);
+                let mut s = lock(shared);
                 if s.generation == generation {
                     s.ended = true;
                 }
@@ -266,14 +269,14 @@ fn worker(shared: Arc<Shared>, sink: Vec<String>) {
             let n = n / FRAME as usize * FRAME as usize;
             if stdin.as_mut().is_none_or(|w| w.write_all(&buf[..n]).is_err()) {
                 // The sink died (no sound server): stop, do not spin
-                let mut s = lock(&shared);
+                let mut s = lock(shared);
                 if s.generation == generation {
                     s.path = None;
                 }
                 break;
             }
             at = frame + n as u64 / FRAME;
-            let mut s = lock(&shared);
+            let mut s = lock(shared);
             // A seek that came during the write keeps its target
             if s.generation == generation && s.seek.is_none() {
                 s.pos = at;
@@ -282,7 +285,7 @@ fn worker(shared: Arc<Shared>, sink: Vec<String>) {
         // End of the file: let the sink play what it has, else cut it at once
         drop(stdin);
         let finished = {
-            let s = lock(&shared);
+            let s = lock(shared);
             s.generation == generation && s.ended
         };
         if finished {

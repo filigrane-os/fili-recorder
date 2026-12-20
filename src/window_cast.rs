@@ -2,7 +2,6 @@
 // of Mutter), as a PipeWire stream, which wf-recorder cannot read. The stream lives as long as the D-Bus connection that
 // asked for it, so this runs as a process of its own (`fili-recorder capture-window`), with GStreamer encoding the image.
 use std::collections::HashMap;
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
@@ -18,7 +17,7 @@ extern "C" fn on_stop(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
-/// The GStreamer pipeline of a stream: 30 images a second, at the size the window had at the start (a resized window is
+/// The `GStreamer` pipeline of a stream: 30 images a second, at the size the window had at the start (a resized window is
 /// fitted in it, a video cannot change size on the way).
 pub fn pipeline(node: u32, width: u32, height: u32, vaapi: bool, out: &str) -> Vec<String> {
     // niri gives the image in the memory of the video chip (DMA-BUF): vapostproc takes it first, whatever comes after
@@ -37,13 +36,11 @@ pub fn pipeline(node: u32, width: u32, height: u32, vaapi: bool, out: &str) -> V
 /// `capture-window ID WIDTH HEIGHT FILE`: films the window until SIGINT.
 pub fn run(args: &[String]) -> Result<(), String> {
     let [id, width, height, out] = args else { return Err("usage: capture-window ID WIDTH HEIGHT FILE".into()) };
-    let number = |s: &String| s.parse::<u64>().map_err(|_| format!("{s}: not a number"));
-    let (id, width, height) = (number(id)?, number(width)? as u32, number(height)? as u32);
-    // SAFETY: the handler only writes an atomic
-    unsafe {
-        libc::signal(libc::SIGINT, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
-    }
+    let id = id.parse::<u64>().map_err(|_| format!("{id}: not a number"))?;
+    let size = |s: &String| s.parse::<u32>().map_err(|_| format!("{s}: not a number"));
+    let (width, height) = (size(width)?, size(height)?);
+    // The handler only writes an atomic
+    crate::sys::on_interrupt(on_stop);
     let bus = |e: zbus::Error| format!("screencast of niri: {e}");
     let connection = Connection::session().map_err(bus)?;
     let root = Proxy::new(&connection, SERVICE, "/org/gnome/Mutter/ScreenCast", SERVICE).map_err(bus)?;
@@ -60,13 +57,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     for vaapi in [true, false] {
         let mut command = Command::new("gst-launch-1.0");
         command.args(pipeline(node, width, height, vaapi, out)).stdin(Stdio::null()).stdout(Stdio::null());
-        // SAFETY: prctl is async-signal-safe; the encoder must not outlive this process
-        unsafe {
-            command.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT);
-                Ok(())
-            });
-        }
+        // The encoder must not outlive this process
+        crate::sys::die_with_parent(&mut command);
         let mut child = command.spawn().map_err(|e| format!("gst-launch-1.0: {e} (package gstreamer1)"))?;
         let mut ran = 0;
         let status = loop {
@@ -74,8 +66,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 break status;
             }
             if STOP.swap(false, Ordering::SeqCst) {
-                // SAFETY: the child is not reaped yet, its pid is still its own
-                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+                // The child is not reaped yet, its pid is still its own
+                crate::sys::interrupt(child.id());
                 let _ = child.wait();
                 let _ = session.call::<_, _, ()>("Stop", &());
                 return Ok(());

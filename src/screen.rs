@@ -2,6 +2,9 @@
 // window_cast.rs the image of one window, while the sound is captured as usual by the recorder; at the end ffmpeg puts the
 // mixed sound and the image together in one file: MP4 or MKV without encoding the image again, WebM by encoding it in VP9. The image goes through the video chip (VAAPI) when it can: a software encoder is only
 // the fallback. The part written during the capture is Matroska, which stays readable if the capture is killed.
+// Media arithmetic: sizes, bytes and seconds stay far below 2^52 (an hour is 691 MB) and samples are clamped to the
+// i16 range before they are cast, on a 64-bit target only
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
@@ -15,7 +18,7 @@ use std::time::Duration;
 pub enum Target {
     /// A whole screen, by its name (None: let wf-recorder take the only one).
     Output(Option<String>),
-    /// A rectangle, in the "X,Y WxH" form of slurp.
+    /// A rectangle, in the "X,Y `WxH`" form of slurp.
     Area(String),
     /// One window: its niri id and its size in pixels.
     Window(u64, u32, u32),
@@ -47,12 +50,12 @@ fn niri(args: &[&str]) -> Option<serde_json::Value> {
 /// The window clicked by the user (Escape: none).
 fn pick_window() -> Result<Option<Target>, String> {
     let picked = niri(&["pick-window"]).ok_or("niri does not answer")?;
-    let Some(id) = picked.get("id").and_then(|v| v.as_u64()) else {
+    let Some(id) = picked.get("id").and_then(serde_json::Value::as_u64) else {
         log::info!("window pick: cancelled");
         return Ok(None);
     };
     log::info!("window pick: window {id}");
-    let size = |i: usize| picked.pointer(&format!("/layout/window_size/{i}")).and_then(|v| v.as_f64());
+    let size = |i: usize| picked.pointer(&format!("/layout/window_size/{i}")).and_then(serde_json::Value::as_f64);
     let scale = niri(&["focused-output"]).and_then(|o| o.pointer("/logical/scale")?.as_f64()).unwrap_or(1.0);
     let (width, height) = (size(0).ok_or("the size of the window is unknown")?, size(1).ok_or("the size of the window is unknown")?);
     // The encoders want even sizes
@@ -103,7 +106,7 @@ pub fn spawn(target: &Target, out: &Path, log: &Path) -> Result<Child, String> {
         tries.insert(0, Some(node));
     }
     for vaapi in tries {
-        let errors = File::create(log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+        let errors = File::create(log).map_or_else(|_| Stdio::null(), Stdio::from);
         let mut child = Command::new("wf-recorder")
             .args(arguments(target, vaapi, out))
             .stdin(Stdio::null())
@@ -124,7 +127,7 @@ pub fn spawn(target: &Target, out: &Path, log: &Path) -> Result<Child, String> {
 
 /// The process that films one window; it is ready once the video has its header.
 fn spawn_window(id: u64, width: u32, height: u32, out: &Path, log: &Path) -> Result<Child, String> {
-    let errors = File::create(log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+    let errors = File::create(log).map_or_else(|_| Stdio::null(), Stdio::from);
     let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
         .args(["capture-window", &id.to_string(), &width.to_string(), &height.to_string()])
         .arg(out)
@@ -181,7 +184,7 @@ fn mux_arguments(video: &Path, sound: Option<&Path>, ahead: f64, format: &str, o
         "webm" => &["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-vf", "setparams=range=tv", "-crf", "34", "-b:v", "0", "-f", "webm"],
         _ => &["-c:v", "copy", "-bsf:v", RANGE_FIX, "-movflags", "+faststart", "-f", "mp4"],
     };
-    args.extend(image.iter().map(|a| a.to_string()));
+    args.extend(image.iter().map(std::string::ToString::to_string));
     args.push(text(out));
     args
 }
@@ -220,7 +223,7 @@ pub fn video_duration(path: &Path) -> Option<f64> {
     }
 }
 
-/// The length of a Matroska or WebM file, from the `Info` element near its start.
+/// The length of a Matroska or `WebM` file, from the `Info` element near its start.
 fn matroska_duration(path: &Path) -> Option<f64> {
     let mut head = Vec::new();
     File::open(path).ok()?.take(64 * 1024).read_to_end(&mut head).ok()?;
@@ -233,17 +236,17 @@ fn matroska_duration(path: &Path) -> Option<f64> {
             return None;
         }
         let rest = head.get(at + 1..at + width)?;
-        let size = rest.iter().fold((first as u64) & (0xff >> width), |n, b| (n << 8) | *b as u64) as usize;
+        let size = rest.iter().fold(u64::from(first) & (0xff >> width), |n, b| (n << 8) | u64::from(*b)) as usize;
         Some((at, head.get(at + width..(at + width).checked_add(size)?)?))
     };
     let (info, _) = value(&[0x15, 0x49, 0xA9, 0x66], 0).unwrap_or((0, &[]));
     if info == 0 {
         return None;
     }
-    let scale = value(&[0x2A, 0xD7, 0xB1], info).map_or(1_000_000, |(_, v)| v.iter().fold(0u64, |n, b| (n << 8) | *b as u64));
+    let scale = value(&[0x2A, 0xD7, 0xB1], info).map_or(1_000_000, |(_, v)| v.iter().fold(0u64, |n, b| (n << 8) | u64::from(*b)));
     let (_, raw) = value(&[0x44, 0x89], info)?;
     let length = match raw.len() {
-        4 => f32::from_be_bytes(raw.try_into().ok()?) as f64,
+        4 => f64::from(f32::from_be_bytes(raw.try_into().ok()?)),
         8 => f64::from_be_bytes(raw.try_into().ok()?),
         _ => return None,
     };
@@ -262,7 +265,7 @@ fn find_mvhd(file: &mut File, mut at: u64, end: u64) -> Option<f64> {
         let mut head = [0u8; 8];
         file.seek(SeekFrom::Start(at)).ok()?;
         file.read_exact(&mut head).ok()?;
-        let mut size = u32::from_be_bytes(head[..4].try_into().ok()?) as u64;
+        let mut size = u64::from(u32::from_be_bytes(head[..4].try_into().ok()?));
         let mut skip = 8;
         if size == 1 {
             let mut wide = [0u8; 8];
@@ -281,7 +284,7 @@ fn find_mvhd(file: &mut File, mut at: u64, end: u64) -> Option<f64> {
                 let mut body = [0u8; 32];
                 file.seek(SeekFrom::Start(at + skip)).ok()?;
                 file.read_exact(&mut body).ok()?;
-                let be32 = |i: usize| u32::from_be_bytes([body[i], body[i + 1], body[i + 2], body[i + 3]]) as u64;
+                let be32 = |i: usize| u64::from(u32::from_be_bytes([body[i], body[i + 1], body[i + 2], body[i + 3]]));
                 // Version 0: 32-bit times; version 1: 64-bit
                 let (scale, length) =
                     if body[0] == 0 { (be32(12), be32(16)) } else { (be32(20), (be32(24) << 32) | be32(28)) };

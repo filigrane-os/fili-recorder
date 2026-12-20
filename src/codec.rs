@@ -3,6 +3,9 @@
 // 43 MB, plays everywhere) or WAV as it is (about 690 MB). The player cannot read a compressed file directly, so it decodes
 // it once into a small cache of WAV files and plays that (exact seek and pause). No library: GStreamer (opusenc, oggmux)
 // and lame do the work, both are standard parts of the system.
+// Audio arithmetic: frames, bytes and seconds stay far below 2^52 (an hour is 691 MB) and samples are clamped to the
+// i16 range before they are cast, on a 64-bit target only
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -56,14 +59,14 @@ fn program_exists(name: &str) -> bool {
     std::env::var("PATH").unwrap_or_default().split(':').any(|d| Path::new(d).join(name).is_file())
 }
 
-/// A path that can go inside a GStreamer description (`location="..."`).
+/// A path that can go inside a `GStreamer` description (`location="..."`).
 fn quotable(path: &Path) -> Result<String, String> {
     let s = path.to_string_lossy().into_owned();
     if s.contains('"') || s.contains('\\') { Err("the folder name cannot contain a quote or a backslash".into()) } else { Ok(s) }
 }
 
 /// Compresses a WAV file to `format` next to it and removes the WAV; returns the path of the result (the WAV itself for
-/// Format::Wav). On failure the WAV is left untouched.
+/// `Format::Wav`). On failure the WAV is left untouched.
 pub fn encode(wav: &Path, format: Format) -> Result<PathBuf, String> {
     if format == Format::Wav {
         return Ok(wav.to_path_buf());
@@ -71,57 +74,54 @@ pub fn encode(wav: &Path, format: Format) -> Result<PathBuf, String> {
     let out = wav.with_extension(format.name());
     // Written under a temporary name, renamed when complete: an interrupted encoder never leaves a truncated recording
     let tmp = out.with_extension(format!("{}.part", format.name()));
-    let mut cmd = match format {
-        Format::Opus => {
-            if !program_exists("gst-launch-1.0") {
-                return Err("gst-launch-1.0 is missing (package gstreamer1)".into());
-            }
-            let mut c = Command::new("gst-launch-1.0");
-            c.args([
-                "-q",
-                "fdsrc",
-                "fd=0",
-                "!",
-                "rawaudioparse",
-                "format=pcm",
-                "pcm-format=s16le",
-                "sample-rate=48000",
-                "num-channels=2",
-                "!",
-                "audioconvert",
-                "!",
-                "opusenc",
-            ])
-            .arg(format!("bitrate={OPUS_BITRATE}"))
-            .args(["bitrate-type=cbr", "!", "oggmux", "!", "filesink"])
-            .arg(format!("location=\"{}\"", quotable(&tmp)?));
-            c
+    let mut cmd = if format == Format::Opus {
+        if !program_exists("gst-launch-1.0") {
+            return Err("gst-launch-1.0 is missing (package gstreamer1)".into());
         }
-        _ => {
-            if !program_exists("lame") {
-                return Err("lame is missing (package lame)".into());
-            }
-            let mut c = Command::new("lame");
-            c.args([
-                "-r",
-                "-s",
-                "48",
-                "--resample",
-                "48",
-                "--bitwidth",
-                "16",
-                "--signed",
-                "--little-endian",
-                "-m",
-                "j",
-                "-b",
-                "96",
-                "--cbr",
-                "-",
-            ])
-            .arg(&tmp);
-            c
+        let mut c = Command::new("gst-launch-1.0");
+        c.args([
+            "-q",
+            "fdsrc",
+            "fd=0",
+            "!",
+            "rawaudioparse",
+            "format=pcm",
+            "pcm-format=s16le",
+            "sample-rate=48000",
+            "num-channels=2",
+            "!",
+            "audioconvert",
+            "!",
+            "opusenc",
+        ])
+        .arg(format!("bitrate={OPUS_BITRATE}"))
+        .args(["bitrate-type=cbr", "!", "oggmux", "!", "filesink"])
+        .arg(format!("location=\"{}\"", quotable(&tmp)?));
+        c
+    } else {
+        if !program_exists("lame") {
+            return Err("lame is missing (package lame)".into());
         }
+        let mut c = Command::new("lame");
+        c.args([
+            "-r",
+            "-s",
+            "48",
+            "--resample",
+            "48",
+            "--bitwidth",
+            "16",
+            "--signed",
+            "--little-endian",
+            "-m",
+            "j",
+            "-b",
+            "96",
+            "--cbr",
+            "-",
+        ])
+        .arg(&tmp);
+        c
     };
     let (offset, bytes) = wav_data(wav)?;
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
@@ -131,8 +131,8 @@ pub fn encode(wav: &Path, format: Format) -> Result<PathBuf, String> {
         // A write error means the encoder quit: its exit status says why
         let _ = std::io::copy(&mut src.take(bytes), &mut stdin);
     }
-    let ok = child.wait().map(|s| s.success()).unwrap_or(false);
-    if !ok || fs::metadata(&tmp).map(|m| m.len() == 0).unwrap_or(true) || fs::rename(&tmp, &out).is_err() {
+    let ok = child.wait().is_ok_and(|s| s.success());
+    if !ok || fs::metadata(&tmp).map_or(true, |m| m.len() == 0) || fs::rename(&tmp, &out).is_err() {
         let _ = fs::remove_file(&tmp);
         return Err(format!("the {} encoder failed", format.name()));
     }
@@ -158,7 +158,7 @@ fn opus_duration(path: &Path) -> Option<f64> {
     let mut head = vec![0u8; 256.min(len as usize)];
     f.read_exact(&mut head).ok()?;
     let at = head.windows(8).position(|w| w == b"OpusHead")?;
-    let pre_skip = u16::from_le_bytes([*head.get(at + 10)?, *head.get(at + 11)?]) as u64;
+    let pre_skip = u64::from(u16::from_le_bytes([*head.get(at + 10)?, *head.get(at + 11)?]));
     let tail_len = 65_536.min(len);
     f.seek(SeekFrom::Start(len - tail_len)).ok()?;
     let mut tail = vec![0u8; tail_len as usize];
@@ -169,17 +169,15 @@ fn opus_duration(path: &Path) -> Option<f64> {
 }
 
 fn cache_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache"));
+    let base = std::env::var_os("XDG_CACHE_HOME").map_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache"), PathBuf::from);
     base.join("filigrane/cassette")
 }
 
 /// FNV-1a: a short name for the cache file of a recording (path, size and date, so an edited file is decoded again).
 fn cache_key(path: &Path, size: u64, modified: u64) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in path.as_os_str().as_encoded_bytes().iter().chain(size.to_le_bytes().iter()).chain(modified.to_le_bytes().iter()) {
-        h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
     }
     format!("{h:016x}")
 }
@@ -263,7 +261,7 @@ fn decode_opus(src: &Path, dest: &Path) -> Result<(), String> {
     file.write_all(&wav_header(0)).map_err(|e| e.to_string())?;
     let mut out = child.stdout.take().ok_or("no output")?;
     let bytes = std::io::copy(&mut out, &mut file).map_err(|e| e.to_string())?;
-    let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+    let ok = child.wait().is_ok_and(|s| s.success());
     if !ok || bytes == 0 {
         return Err("the Opus file could not be decoded".into());
     }
@@ -272,12 +270,12 @@ fn decode_opus(src: &Path, dest: &Path) -> Result<(), String> {
     file.write_all(&wav_header(bytes)).map_err(|e| e.to_string())
 }
 
-/// Keeps the newest CACHE_KEEP decoded files (and `keep`), removes the others and any unfinished one.
+/// Keeps the newest `CACHE_KEEP` decoded files (and `keep`), removes the others and any unfinished one.
 fn prune(dir: &Path, keep: &Path) {
     let Ok(read) = fs::read_dir(dir) else { return };
     let mut files: Vec<(std::time::SystemTime, PathBuf)> =
-        read.filter_map(|e| e.ok()).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+        read.filter_map(std::result::Result::ok).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
     for (i, (_, path)) in files.iter().enumerate() {
         let part = path.extension().is_some_and(|e| e == "part");
         if path != keep && (i >= CACHE_KEEP || part) {
