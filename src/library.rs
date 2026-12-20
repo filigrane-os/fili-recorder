@@ -47,7 +47,7 @@ pub fn list_all(dir: &Path, videos: &Path) -> Vec<Entry> {
 pub fn list(dir: &Path) -> Vec<Entry> {
     let Ok(read) = fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<Entry> = read
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter_map(|e| {
             let path = e.path();
             let file = path.file_name()?.to_string_lossy().into_owned();
@@ -67,6 +67,8 @@ pub fn list(dir: &Path) -> Vec<Entry> {
                 kind: if video.is_some() { "screen" } else { kind_of(&stem) },
                 format: video.unwrap_or_else(|| format.map_or("", Format::name)),
                 name: stem,
+                // Whole seconds of a positive length: the fraction is dropped on purpose
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 when: end.saturating_sub(duration as u64),
                 duration,
                 size: meta.len(),

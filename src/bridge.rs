@@ -260,11 +260,11 @@ fn ui_store(key: &str, value: &str) {
 
 // State of fili-theme ("light" or "dark"), like FiliTheme.qml of the fili-shell
 fn read_light() -> bool {
-    std::fs::read_to_string(state_dir().join("theme")).map(|t| t.trim() == "light").unwrap_or(false)
+    std::fs::read_to_string(state_dir().join("theme")).is_ok_and(|t| t.trim() == "light")
 }
 
 fn read_accent() -> String {
-    std::fs::read_to_string(state_dir().join("accent")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "default".into())
+    std::fs::read_to_string(state_dir().join("accent")).map_or_else(|_| "default".into(), |t| t.trim().to_string())
 }
 
 pub fn args() -> Vec<String> {
@@ -276,19 +276,11 @@ pub fn args() -> Vec<String> {
 fn watch_dir(dir: PathBuf, then: impl Fn() -> bool + Send + 'static) {
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&dir);
-        let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else { return };
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        if fd < 0
-            || unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) } < 0
-        {
+        let Some(mut events) = crate::sys::inotify(&dir, libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE) else {
             return;
-        }
+        };
         let mut buf = [0u8; 4096];
-        loop {
-            if unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } <= 0 || !then() {
-                return;
-            }
-        }
+        while matches!(std::io::Read::read(&mut events, &mut buf), Ok(n) if n > 0) && then() {}
     });
 }
 
@@ -337,6 +329,8 @@ impl cxx_qt::Initialize for qobject::Fili {
     }
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Fili {
     pub fn reply(&self, id: i32, answer: &QString) {
         crate::ctl::reply(id, &answer.to_string());
@@ -411,7 +405,7 @@ impl qobject::Fili {
     }
 
     pub fn logs(&self, since: i32) -> QString {
-        let (seq, entries) = crate::logs::since(since.max(0) as u64);
+        let (seq, entries) = crate::logs::since(u64::from(since.max(0).unsigned_abs()));
         QString::from(&serde_json::json!({ "seq": seq, "entries": entries }).to_string())
     }
 
@@ -472,7 +466,7 @@ impl qobject::Fili {
         std::thread::spawn(move || {
             let json = fili_ui::share::peers(&proto);
             let _ = qt.queue(move |mut f| {
-                f.as_mut().share_peers_ready(&QString::from(&proto), &QString::from(&tag), &QString::from(&json))
+                f.as_mut().share_peers_ready(&QString::from(&proto), &QString::from(&tag), &QString::from(&json));
             });
         });
     }
@@ -504,6 +498,8 @@ impl qobject::Fili {
     }
 }
 
+// The flags the QML binds to, one property each
+#[allow(clippy::struct_excessive_bools)]
 pub struct CassetteRust {
     recordings: QString,
     count: i32,
@@ -592,26 +588,30 @@ fn open_in_system(path: &std::path::Path) {
     }
 }
 
+// QML invokables: cxx-qt exposes them as methods of the object, used or not
+#[expect(clippy::unused_self)]
 impl qobject::Cassette {
     // The recorder's state: settings (folder, sources, mode) and the recording in progress
     fn read_recorder(mut self: Pin<&mut Self>) -> bool {
         recorder::reap();
         let set = recorder::load_settings();
         let session = recorder::load_session();
+        // A Unix time in seconds, far below 2^52
+        #[allow(clippy::cast_precision_loss)]
         let (recording, saving, start) = session.as_ref().map_or((false, false, 0.0), |s| (true, s.saving, s.start as f64));
-        let (input, output) =
-            session.as_ref().map_or((set.input.clone(), set.output.clone()), |s| (s.input.clone(), s.output.clone()));
+        // Borrowed from the settings or the session: this runs on every tick of the window
+        let (input, output) = session.as_ref().map_or((set.input.as_str(), set.output.as_str()), |s| (s.input.as_str(), s.output.as_str()));
         let dir = set.dir.display().to_string();
-        let screen = session.as_ref().map_or(set.screen.clone(), |s| if s.screen.is_empty() { "none".into() } else { s.screen.clone() });
+        let screen = session.as_ref().map_or(set.screen.as_str(), |s| if s.screen.is_empty() { "none" } else { s.screen.as_str() });
         let format =
-            session.as_ref().filter(|s| !s.format.is_empty()).map_or(set.format.name().to_string(), |s| s.format.clone());
+            session.as_ref().filter(|s| !s.format.is_empty()).map_or(set.format.name(), |s| s.format.as_str());
         let video_format = session
             .as_ref()
             .filter(|s| !s.video_format.is_empty())
-            .map_or(set.video_format.clone(), |s| s.video_format.clone());
+            .map_or(set.video_format.as_str(), |s| s.video_format.as_str());
         let same = self.recording == recording
             && self.saving == saving
-            && self.rec_start == start
+            && self.rec_start.to_bits() == start.to_bits()
             && self.input.to_string() == input
             && self.output.to_string() == output
             && self.mix == set.mix
@@ -624,13 +624,13 @@ impl qobject::Cassette {
             me.recording = recording;
             me.saving = saving;
             me.rec_start = start;
-            me.input = QString::from(&input);
-            me.output = QString::from(&output);
+            me.input = QString::from(input);
+            me.output = QString::from(output);
             me.mix = set.mix;
-            me.format = QString::from(&format);
+            me.format = QString::from(format);
             me.dir = QString::from(&dir);
-            me.screen = QString::from(&screen);
-            me.video_format = QString::from(&video_format);
+            me.screen = QString::from(screen);
+            me.video_format = QString::from(video_format);
         }
         !same
     }
@@ -643,7 +643,7 @@ impl qobject::Cassette {
         }
         let json = library::json(&entries);
         let mut me = self.as_mut().rust_mut();
-        me.count = entries.len() as i32;
+        me.count = i32::try_from(entries.len()).unwrap_or(i32::MAX);
         me.total = entries.iter().map(|e| e.duration).sum();
         me.recordings = QString::from(&json);
         me.entries = entries;
@@ -669,13 +669,13 @@ impl qobject::Cassette {
             // A recording that just ended: the new file is in the folder
             dirty |= self.as_mut().read_folder();
         }
-        let snap = self.player.as_ref().map(|p| p.snapshot()).unwrap_or_default();
+        let snap = self.player.as_ref().map(super::player::Player::snapshot).unwrap_or_default();
         {
             let mut me = self.as_mut().rust_mut();
             if me.playing != snap.playing
                 || me.paused != snap.paused
-                || me.position != snap.position
-                || me.duration != snap.duration
+                || me.position.to_bits() != snap.position.to_bits()
+                || me.duration.to_bits() != snap.duration.to_bits()
             {
                 me.playing = snap.playing;
                 me.paused = snap.paused;
@@ -685,7 +685,7 @@ impl qobject::Cassette {
                 dirty = true;
             }
         }
-        if self.player.as_ref().is_some_and(|p| p.take_ended()) {
+        if self.player.as_ref().is_some_and(super::player::Player::take_ended) {
             // The file played to its end: playback stops, it does not go on to the next recording
             self.as_mut().stop_play();
             return;
@@ -916,7 +916,7 @@ impl qobject::Cassette {
 
     pub fn reveal(&self, path: &QString) {
         // Casier opens the folder of the recording
-        let dir = std::path::Path::new(&path.to_string()).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let dir = std::path::Path::new(&path.to_string()).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
         open_in_system(&dir);
     }
 
