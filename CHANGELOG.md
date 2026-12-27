@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0
+
+- Themes may bring ornaments ([decor] of the theme file, see the noel theme): snow, a frame and figures around the window, in the sidebar, on dialogs and buttons. A window that is already open takes them, and gives them back, when the theme changes. Nothing changes under a theme without them (fili-ui kit v0.43.1).
+
 ## 0.10.1
 
 - Screen recording: blacks are no longer grey. wf-recorder writes limited-range video but tags it full range, so players did
